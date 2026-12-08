@@ -1,0 +1,85 @@
+{
+  "chart_type": "DGK_18patch_3x6",
+  "rows": 3,
+  "cols": 6,
+  "row_heights": [0.50, 0.25, 0.25],
+  "inner_fraction": 0.50,
+  "patch_names": [
+    ["White", "N8", "N6.5", "N5", "N3.5", "Black"],
+    ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"],
+    ["DarkSkin", "LightSkin", "BlueSky", "BlueFlower", "Foliage", "BluishGreen"]
+  ],
+  "reference_d65_lab": [
+    [
+      [96.54, -0.43, 1.19],
+      [81.26, -0.64, -0.34],
+      [66.77, -0.73, -0.50],
+      [50.87, -0.15, -0.27],
+      [35.66, -0.42, -1.23],
+      [20.46, -0.08, -0.97]
+    ],
+    [
+      [42.10, 53.38, 28.19],
+      [81.73, 4.04, 79.82],
+      [55.26, -38.34, 31.37],
+      [51.04, -28.63, -28.64],
+      [28.78, 14.18, -50.30],
+      [51.94, 49.99, -14.57]
+    ],
+    [
+      [37.99, 13.56, 14.06],
+      [65.71, 18.13, 17.81],
+      [49.93, -4.88, -21.93],
+      [55.11, 8.84, -25.40],
+      [43.14, -13.10, 21.91],
+      [70.72, -33.40, -0.20]
+    ]
+  ],
+  "scenes": {
+    "Curasao": {
+      "views": {
+        "MTN_1288.jpg": {
+          "corners": [[338, 665], [434, 659], [436, 708], [340, 716]],
+          "occluded_patches": [],
+          "notes": "Foreground DGK 18-patch chart; all 18 patch centers clean."
+        },
+        "MTN_1296.jpg": {
+          "corners": [[504, 587], [609, 573], [616, 626], [511, 641]],
+          "occluded_patches": [],
+          "notes": "Foreground DGK 18-patch chart; all 18 patch centers clean."
+        },
+        "MTN_1304.jpg": {
+          "corners": [[226, 755], [373, 744], [378, 824], [232, 835]],
+          "occluded_patches": [],
+          "notes": "Largest crisp foreground DGK 18-patch chart; 100% unoccluded."
+        }
+      }
+    },
+    "Panama": {
+      "views": {
+        "MTN_1540.jpg": {
+          "corners": [[1033, 483], [918, 444], [940, 400], [1052, 437]],
+          "occluded_patches": [[0, 0], [0, 1], [0, 2], [0, 3]],
+          "notes": "Rotated 180 deg + tilted ~20 deg CW; coral branches occlude Row 0 cols 0..3."
+        }
+      }
+    },
+    "IUI3-RedSea": {
+      "views": {
+        "MTN_5900.jpg": {
+          "corners": [[667, 535], [696, 537], [695, 553], [667, 551]],
+          "occluded_patches": [],
+          "low_res_caveat": true,
+          "notes": "Closer chart b (~29x18 px, ~4x4 px per patch)."
+        },
+        "MTN_5909.jpg": {
+          "corners": [[815, 471], [843, 473], [842, 489], [814, 487]],
+          "occluded_patches": [],
+          "low_res_caveat": true,
+          "notes": "Closer chart b (~28x18 px, ~4x4 px per patch)."
+        }
+      }
+    },
+    "JapaneseGradens": null
+  }
+}
