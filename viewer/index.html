@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="R-Splatting 3D Studio: interactive WebGL2 underwater 3D Gaussian Splatting viewer with real-time VSNF multi-medium switching, 3D Beer-Lambert transport, and PGSO reliability inspection.">
+<meta name="theme-color" content="#ffffff">
+<title>R-Splatting · 3D Underwater Radiance Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230d3b4c'/%3E%3Cpath d='M4 14.5c2.5-2 5-2 7.5 0s5 2 8.5 0M4 18.5c2.5-2 5-2 7.5 0s5 2 8.5 0M12 4.5l3.2 5.5H8.8z' stroke='%235eead4' stroke-width='1.9' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3.5 14c2.4-2.1 4.8-2.1 7.2 0s4.8 2.1 7.2 0l2.6-1.8M3.5 18.2c2.4-2.1 4.8-2.1 7.2 0s4.8 2.1 7.2 0l2.6-1.8M12 4.2l3.2 5.3H8.8z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5v11a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 19 8h-7l-2-2.5H5A1.5 1.5 0 0 0 3.5 7z"/></symbol>
+    <symbol id="i-orbit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2"/><path d="M20.5 12c0 2-3.8 3.7-8.5 3.7S3.5 14 3.5 12 7.3 8.3 12 8.3s8.5 1.7 8.5 3.7zM12 3.5c2 0 3.7 3.8 3.7 8.5S14 20.5 12 20.5 8.3 16.7 8.3 12 10 3.5 12 3.5z"/></symbol>
+    <symbol id="i-pick" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.5"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/></symbol>
+    <symbol id="i-wipe" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M12 3v18M7 9.5 5.8 12 7 14.5M17 9.5l1.2 2.5-1.2 2.5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M8 6h8l4.5 12h-17zM5.8 12h12.4M12 6v12"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7.5h9.5V16.5H4zM13.5 11l6.5-3.5v9L13.5 13z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m4 17 5-4 3.5 2.5L16 12l4.5 4"/></symbol>
+    <symbol id="i-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></symbol>
+    <symbol id="i-zen" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.2h8"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5.5v13M16 5.5v13" stroke-width="3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M10 5.5 16.5 12 10 18.5 3.5 12z"/><path d="M19 4v6M16 7h6"/></symbol>
+    <symbol id="i-path" viewBox="0 0 24 24"><path d="M5 18c0-7 14-5 14-12"/><circle cx="5" cy="18" r="1.8"/><circle cx="19" cy="6" r="1.8"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M9.5 5v14"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M14.5 5v14"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.5 12 4.5l8 7M6.5 10v9.5h11V10"/></symbol>
+  </defs>
+</svg>
+
+<div class="studio" id="studio">
+
+  <header class="toolbar">
+    <button class="tool" id="toggle-left" title="Scene & camera dock" aria-pressed="true"><svg><use href="#i-left"/></svg></button>
+    <a class="brand" href="../" title="Back to R-Splatting Project Page">
+      <svg><use href="#i-wave"/></svg><b>R-Splatting</b><span>3D studio</span>
+    </a>
+    <div class="scene-title">
+      <b id="scene-name">Loading…</b><span id="scene-meta"></span>
+      <button class="variant-swap" id="swap-raw" title="Toggle Raw Underwater vs Restored appearance (M)" hidden></button>
+    </div>
+    <div class="tool-group">
+      <button class="tool labelled" id="open-files" title="Open exported .npz, point_cloud.ply, .splat, or cameras.json"><svg><use href="#i-folder"/></svg>Open</button>
+      <button class="tool labelled" id="open-folder" title="Open an R-Splatting checkpoint folder">Folder</button>
+      <button class="tool" id="reset-view" title="Reset camera to home view (R)"><svg><use href="#i-home"/></svg></button>
+      <button class="tool" id="save-png" title="Save viewport PNG"><svg><use href="#i-image"/></svg></button>
+    </div>
+    <div class="tool-group">
+      <button class="tool" id="tool-orbit" title="Orbit camera tool" aria-pressed="true"><svg><use href="#i-orbit"/></svg></button>
+      <button class="tool" id="tool-inspect" title="Inspect Gaussian tool: click a 3D splat (I, or Alt+click)" aria-pressed="false"><svg><use href="#i-pick"/></svg></button>
+    </div>
+    <div class="tool-group">
+      <button class="tool" data-layer="grid" title="Ground grid (G)"><svg><use href="#i-grid"/></svg></button>
+      <button class="tool" data-layer="frustums" title="COLMAP camera frustums (C)"><svg><use href="#i-camera"/></svg></button>
+      <button class="tool labelled" id="compare" title="Split-screen 3D Raw vs Restored wipe (V)" aria-pressed="false"><svg><use href="#i-wipe"/></svg>Compare</button>
+    </div>
+    <div class="tool-group end">
+      <button class="tool" id="zen" title="Zen fullscreen mode (H)"><svg><use href="#i-zen"/></svg></button>
+      <button class="tool" id="help" title="Keyboard & mouse shortcuts (?)"><svg><use href="#i-help"/></svg></button>
+      <button class="tool" id="toggle-right" title="VSNF medium & PGSO inspector dock" aria-pressed="true"><svg><use href="#i-right"/></svg></button>
+    </div>
+  </header>
+
+  <aside class="dock left" aria-label="Scenes, VSNF appearances, layers and cameras">
+    <details open>
+      <summary>Benchmark scenes<span class="note" id="preset-count">8 scenes</span></summary>
+      <div class="presets" id="presets"></div>
+    </details>
+    <details open>
+      <summary>VSNF medium modes<span class="note" id="mode-count"></span></summary>
+      <div class="appearances" id="appearances" role="radiogroup" aria-label="Cached VSNF appearance mode"></div>
+    </details>
+    <details open>
+      <summary>Layers</summary>
+      <div class="fields">
+        <label class="switch"><input type="checkbox" data-layer="grid">Ground grid<kbd>G</kbd></label>
+        <label class="switch"><input type="checkbox" data-layer="frustums">Camera frustums<kbd>C</kbd></label>
+        <label class="switch"><input type="checkbox" data-layer="path">Tour keyframe path</label>
+        <label class="switch"><input type="checkbox" data-layer="selection">Selected Gaussian</label>
+        <label class="field">Backdrop
+          <select id="background">
+            <option value="dome" selected>Water dome B_∞</option>
+            <option value="#091520">Deep ocean</option>
+            <option value="#141619">Charcoal</option>
+            <option value="#f5f5f5">Gallery</option>
+            <option value="#000000">Black</option>
+          </select>
+        </label>
+        <label class="field">Up axis
+          <select id="up-axis">
+            <option value="auto">Auto (COLMAP)</option>
+            <option value="1,0,0">+X</option><option value="-1,0,0">−X</option>
+            <option value="0,1,0">+Y</option><option value="0,-1,0">−Y</option>
+            <option value="0,0,1">+Z</option><option value="0,0,-1">−Z</option>
+          </select>
+        </label>
+      </div>
+    </details>
+    <details open class="grow">
+      <summary>Cameras<span class="note" id="camera-count"></span></summary>
+      <div class="cameras" id="cameras"></div>
+    </details>
+  </aside>
+
+  <main class="viewport" id="viewport">
+    <canvas id="canvas" tabindex="0" aria-label="3D Gaussian splatting viewport"></canvas>
+    <div class="pills overlay" id="modes" role="radiogroup" aria-label="Render mode"></div>
+    <svg class="gizmo overlay" id="gizmo" viewBox="-50 -50 100 100" aria-label="World axes"></svg>
+    <div class="legend overlay" id="legend"></div>
+    <dl class="hud overlay">
+      <div><dt>FPS</dt><dd id="hud-fps">—</dd></div>
+      <div><dt>Splats</dt><dd id="hud-alive">—</dd></div>
+      <div><dt>Sort</dt><dd id="hud-sort">—</dd></div>
+      <div><dt>Canvas</dt><dd id="hud-size">—</dd></div>
+    </dl>
+    <div class="wipe" id="wipe" hidden>
+      <div class="wipe-tag before"><select id="reference" aria-label="Left split-screen reference"></select></div>
+      <div class="wipe-handle" id="wipe-handle" role="slider" tabindex="0" aria-label="Split-screen comparison divider" aria-valuemin="0" aria-valuemax="100"><svg viewBox="0 0 24 24"><path d="M9.5 7 5 12l4.5 5M14.5 7l4.5 5-4.5 5"/></svg></div>
+      <div class="wipe-tag after" id="wipe-after">Restored (m*)</div>
+    </div>
+    <div class="progress" id="progress" hidden>
+      <div class="progress-head"><b id="progress-name"></b><button class="tool" id="progress-cancel" title="Cancel download"><svg><use href="#i-close"/></svg></button></div>
+      <div class="meter"><i id="progress-bar"></i></div>
+      <span id="progress-text"></span>
+    </div>
+    <div class="recording" id="recording" hidden><i></i>Recording <span id="recording-text"></span><button id="recording-stop">Stop</button></div>
+    <div class="toast" id="toast" role="status" hidden></div>
+    <div class="drop-target" id="drop-target" hidden><div><b>Drop 3D scene to open</b><span>rsplat .npz · point_cloud.ply · .splat · cameras.json, or a checkpoint folder</span></div></div>
+  </main>
+
+  <aside class="dock right" aria-label="VSNF medium controls, PGSO filter, and Gaussian inspector">
+    <details open>
+      <summary>VSNF &amp; 3D Beer–Lambert<button class="link" id="medium-reset">Reset</button></summary>
+      <div class="fields">
+        <label class="slider">Restoration blend (Raw → Active)<output id="blend-val">100%</output><input type="range" id="medium-blend" min="0" max="1" step="0.01" value="1"></label>
+        <label class="slider compact">Attenuation γ_d<output>1.00×</output><input type="range" data-medium="gammaD" min="0" max="2.5" step="0.02" value="1"></label>
+        <label class="slider compact">Backscatter γ_b<output>1.00×</output><input type="range" data-medium="gammaB" min="0" max="2.5" step="0.02" value="1"></label>
+        <label class="slider compact">Max SH degree<output>2</output><input type="range" id="sh-cap" min="0" max="3" step="1" value="2"></label>
+        <dl class="stats" id="medium-stats"></dl>
+      </div>
+    </details>
+    <details open>
+      <summary>PGSO &amp; splat display<button class="link" id="display-reset">Reset</button></summary>
+      <div class="fields">
+        <label class="slider compact">PGSO min ω<output>0.00</output><input type="range" data-display="omegaMin" min="0" max="0.98" step="0.01" value="0"></label>
+        <label class="slider compact">Splat scale<output>1.00×</output><input type="range" data-display="scale" min="0.05" max="2" step="0.01" value="1"></label>
+        <label class="slider compact">Opacity boost<output>1.00×</output><input type="range" data-display="opacityGain" min="0.1" max="3" step="0.05" value="1"></label>
+        <label class="slider compact">Opacity cutoff<output>0.00</output><input type="range" data-display="opacityMin" min="0" max="0.9" step="0.01" value="0"></label>
+      </div>
+    </details>
+    <details open class="grow">
+      <summary>Gaussian inspector<button class="link" id="deselect" hidden>Clear</button></summary>
+      <div class="inspector" id="inspector"><p class="empty">Alt+click any 3D coral Gaussian (or select the Inspect tool <kbd>I</kbd>) to inspect its VSNF modulation, Beer–Lambert transmittance, and PGSO reliability gate.</p></div>
+    </details>
+  </aside>
+
+  <footer class="transport" aria-label="3D camera tour and WebM capture">
+    <div class="transport-controls">
+      <button class="tool primary" id="play" title="Play or pause 3D camera tour (Space)"><svg><use href="#i-play"/></svg></button>
+      <select id="tour-mode" title="Camera motion mode during playback" aria-label="Camera tour mode">
+        <option value="orbit" selected>360° Reef Orbit</option>
+        <option value="rig">Fly Test Views</option>
+        <option value="keys">Keyframe Path</option>
+      </select>
+      <select id="speed" title="Tour speed" aria-label="Tour speed">
+        <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
+      </select>
+    </div>
+    <div class="track" id="track" tabindex="0" role="slider" aria-label="Camera tour progress" aria-valuemin="0" aria-valuemax="1">
+      <div class="track-fill" id="track-fill"></div>
+      <div class="keys" id="keys"></div>
+      <div class="playhead" id="playhead"></div>
+    </div>
+    <dl class="readout">
+      <div><dt>Tour</dt><dd id="tour-value">0.0%</dd></div>
+      <div><dt>Blend</dt><dd id="readout-blend">100%</dd></div>
+    </dl>
+    <div class="transport-controls">
+      <button class="tool labelled" id="add-key" title="Add a 3D camera keyframe at current tour position (K)"><svg><use href="#i-key"/></svg>Keyframe</button>
+      <button class="tool" id="clear-keys" title="Clear custom keyframes"><svg><use href="#i-trash"/></svg></button>
+      <button class="tool labelled record" id="record" title="Record one 3D tour pass as WebM video"><svg><use href="#i-record"/></svg>WebM</button>
+    </div>
+  </footer>
+</div>
+
+<input type="file" id="file-input" multiple hidden accept=".npz,.ply,.splat,.json">
+<input type="file" id="folder-input" webkitdirectory multiple hidden>
+
+<dialog id="shortcuts">
+  <form method="dialog"><h2>R-Splatting 3D Studio · Shortcuts</h2><button class="tool" title="Close"><svg><use href="#i-close"/></svg></button></form>
+  <div class="shortcut-columns">
+    <dl>
+      <div><dt><kbd>1</kbd>–<kbd>7</kbd></dt><dd>Switch physical / diagnostic render mode</dd></div>
+      <div><dt><kbd>M</kbd></dt><dd>Toggle Raw Underwater vs Restored (m*)</dd></div>
+      <div><dt><kbd>V</kbd></dt><dd>Split-screen 3D Compare wipe</dd></div>
+      <div><dt><kbd>Space</kbd></dt><dd>Play / pause 3D camera tour</dd></div>
+      <div><dt><kbd>K</kbd></dt><dd>Add camera keyframe on tour track</dd></div>
+      <div><dt><kbd>I</kbd></dt><dd>Toggle Gaussian Inspect tool</dd></div>
+      <div><dt><kbd>F</kbd></dt><dd>Focus orbit on selected Gaussian</dd></div>
+      <div><dt><kbd>R</kbd></dt><dd>Reset camera to home view</dd></div>
+      <div><dt><kbd>G</kbd></dt><dd>Toggle ground reference grid</dd></div>
+      <div><dt><kbd>C</kbd></dt><dd>Toggle COLMAP camera frustums</dd></div>
+      <div><dt><kbd>H</kbd></dt><dd>Zen fullscreen viewport</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>Show this shortcuts guide</dd></div>
+    </dl>
+    <dl>
+      <div><dt>Left drag</dt><dd>Orbit around 3D pivot</dd></div>
+      <div><dt>Right / Shift drag</dt><dd>Pan camera</dd></div>
+      <div><dt>Wheel / pinch</dt><dd>Zoom in or out</dd></div>
+      <div><dt>Double-click</dt><dd>Re-center orbit pivot on 3D splat</dd></div>
+      <div><dt>Alt+click</dt><dd>Inspect 3D Gaussian &amp; 2σ ellipsoid</dd></div>
+      <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Fly through scene</dd></div>
+      <div><dt><kbd>Q</kbd><kbd>E</kbd></dt><dd>Fly down or up</dd></div>
+      <div><dt><kbd>Shift</kbd></dt><dd>Fly 4× faster</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>Clear selected Gaussian</dd></div>
+    </dl>
+  </div>
+</dialog>
+
+</body>
+</html>

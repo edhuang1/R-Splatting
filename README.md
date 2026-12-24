@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="https://edhuang1.github.io/R-Splatting/"><img src="https://img.shields.io/badge/Project-Page-0e5a8a?logo=googlechrome&logoColor=white" alt="Project Page"></a>
+  <a href="https://edhuang1.github.io/R-Splatting/viewer/"><img src="https://img.shields.io/badge/Interactive%203D%20Studio-WebGL2-0f766e?logo=webgl&logoColor=white" alt="Interactive 3D WebGL2 Studio"></a>
   <a href="https://arxiv.org/abs/2509.17789"><img src="https://img.shields.io/badge/arXiv-2509.17789-b31b1b?logo=arxiv&logoColor=white" alt="arXiv:2509.17789"></a>
   <a href="https://huggingface.co/datasets/laputazz/R-Splatting-Datasets"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20HuggingFace-BlueCoral3D%20%26%20Splits-e8792e" alt="BlueCoral3D & SeaThru-NeRF Splits"></a>
   <img src="https://img.shields.io/badge/Rendering-218%20FPS%20(RTX%204090)-5aa02c" alt="218 FPS Real-Time Rendering">
@@ -98,6 +99,26 @@ Offline UIR models generate $M$ restored sets combined with raw underwater views
 | | **R-Splatting (Ours)** | **39.12** | **0.404** | 0.029 | 0.0181 | 0.985 | — | — |
 
 *(Column 7 reports submerged DGK color-chart neutral CIEDE2000 `Gray` $\Delta E_{00}\downarrow$ on SeaThru-NeRF and COLMAP SfM inlier ratio $\delta_1\uparrow$ on BlueCoral3D.)*
+
+---
+
+## Interactive WebGL2 3D Studio (`viewer/`)
+
+Explore 8 trained **SeaThru-NeRF** and **BlueCoral3D 360°** checkpoints directly in your browser (zero install, pure WebGL2) at **[edhuang1.github.io/R-Splatting/viewer](https://edhuang1.github.io/R-Splatting/viewer/)**:
+
+- **Live Cached VSNF Medium Switching (`M` key)**: Toggle instantaneously between **Auto-Selected Restored ($m^*$)**, **Raw Underwater ($m=0$)**, **Alternative UIR Priors**, and **Zero-Shot External Optical References**, or slide a continuous `0% → 100%` restoration blend in 3D.
+- **3D Split-Screen Compare Wipe (`V` key)** & **7 Diagnostic Modes (`1`–`7` keys)**: Compare `Raw Underwater` vs `Restored` side-by-side while orbiting in 3D, or inspect `Intrinsic J^m`, `Transmission T_d`, `Backscatter Veil`, `PGSO Reliability ω`, `2σ Ellipsoids`, and `3D Depth`.
+- **Export & Open Local Checkpoints**: Drag-and-drop any `point_cloud.ply` / `.splat` / `cameras.json`, or export a multi-appearance `.npz` package from your own trained checkpoint:
+
+```bash
+python scripts/export_web_scene.py \
+  --model-path outputs/Curasao/rsplat \
+  --source-path data/Curasao \
+  --output viewer/scenes/curacao.npz
+
+python -m http.server 8792
+# Open http://127.0.0.1:8792/viewer/
+```
 
 ---
 
