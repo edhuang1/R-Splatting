@@ -1,6 +1,6 @@
-// WebGL2 R-Splatting renderer: instanced EWA Gaussian splats with VSNF cached affine SH modulation,
-// 3D Beer-Lambert range attenuation & backscatter, degree-2 SH directional far-water veiling dome,
-// PGSO reliability diagnostics, 2-sigma ellipsoid rings, ground grid, and world-space 3D line segments.
+// WebGL2 R-Splatting renderer (v2 CPS + RGB8): instanced EWA Gaussian splats with Compact Prefix
+// Storage (CPS) SH, zero-copy RGB8 VSNF cached affine SH modulation, 3D Beer-Lambert transport,
+// degree-2 SH directional far-water veiling dome, PGSO reliability diagnostics, and 2-sigma rings.
 
 import {
   FOOTPRINT_SIGMA, FRUSTUM_SLACK, MAX_ALPHA, MIN_ALPHA, NEAR_Z, PIXEL_VARIANCE,
@@ -19,7 +19,7 @@ export const RENDER_MODES = [
 
 const MODE_IDS = RENDER_MODES.map((m) => m.id);
 const TEXTURE_WIDTH = 4096;
-const GEOMETRY_TEXELS = 4; // mean+alpha, covA, covB+omega, dc
+const GEOMETRY_TEXELS = 4;
 const GEOMETRY_PER_ROW = TEXTURE_WIDTH / GEOMETRY_TEXELS;
 const QUADS_PER_INSTANCE = 128;
 const float = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
@@ -51,15 +51,19 @@ precision highp int;
 uniform highp usampler2D uOrder;
 uniform highp usampler2D uGeometry;
 uniform highp sampler2D uSh;
-uniform highp sampler2D uVsnf;
+uniform highp sampler2D uVsnfV;
+uniform highp sampler2D uVsnfB;
 
 uniform mat3 uW2C;
 uniform vec3 uEye;
 uniform vec2 uViewport, uDepthRange;
 uniform float uFocal, uScale, uOpacityGain, uOpacityMin, uOmegaMin, uSDepth, uBlend;
 uniform vec3 uBetaD, uBetaB;
+uniform vec3 uShScale[15];
+uniform vec3 uVMinA, uVSpanA, uBMinA, uBSpanA;
+uniform vec3 uVMinB, uVSpanB, uBMinB, uBSpanB;
 uniform float uBgSh[27];
-uniform int uDrawn, uCount, uShRows, uShCap, uMode, uAppA, uAppB;
+uniform int uDrawn, uCount, uShCap, uMode, uAppA, uAppB;
 
 out vec2 vOffset;
 flat out vec4 vColor;
@@ -77,7 +81,6 @@ vec3 rampTurbo(float t) {
 }
 
 vec3 rampReliability(float w) {
-  // Low reliability (floater/caustic conflict) = warm coral-orange; high reliability = crisp teal-emerald
   w = clamp((w - 0.55) / 0.45, 0.0, 1.0);
   const vec3 low = vec3(0.91, 0.31, 0.19);
   const vec3 mid = vec3(0.95, 0.77, 0.26);
@@ -87,18 +90,22 @@ vec3 rampReliability(float w) {
 
 ${DOME_GLSL}
 
-vec3 fetchRow(sampler2D tex, int index) {
-  return texelFetch(tex, ivec2(index % ${TEXTURE_WIDTH}, index / ${TEXTURE_WIDTH}), 0).rgb;
+void fetchVsnfA(int id, out vec3 vMod, out vec3 bMod) {
+  int idx = uAppA * uCount + id;
+  ivec2 uv = ivec2(idx & 4095, idx >> 12);
+  vMod = texelFetch(uVsnfV, uv, 0).rgb * uVSpanA + uVMinA;
+  bMod = texelFetch(uVsnfB, uv, 0).rgb * uBSpanA + uBMinA;
 }
 
-void fetchVsnf(int appIdx, int id, out vec3 vMod, out vec3 bMod) {
-  int k = (appIdx * uCount + id) * 2;
-  vMod = fetchRow(uVsnf, k);
-  bMod = fetchRow(uVsnf, k + 1);
+void fetchVsnfB(int id, out vec3 vMod, out vec3 bMod) {
+  int idx = uAppB * uCount + id;
+  ivec2 uv = ivec2(idx & 4095, idx >> 12);
+  vMod = texelFetch(uVsnfV, uv, 0).rgb * uVSpanB + uVMinB;
+  bMod = texelFetch(uVsnfB, uv, 0).rgb * uBSpanB + uBMinB;
 }
 
-vec3 evalRestSh(int id, int degree, vec3 dir) {
-  if (degree <= 0 || uShRows <= 0) return vec3(0.0);
+vec3 evalRestSh(int shBase, int degree, vec3 dir) {
+  if (degree <= 0) return vec3(0.0);
   float x = dir.x, y = dir.y, z = dir.z;
   float xx = x * x, yy = y * y, zz = z * z;
   float B[15];
@@ -118,11 +125,13 @@ vec3 evalRestSh(int id, int degree, vec3 dir) {
   B[13] = ${float(SH_C3[5])} * z * (xx - yy);
   B[14] = ${float(SH_C3[6])} * x * (xx - 3.0 * yy);
 
-  int rows = min(uShRows, (degree + 1) * (degree + 1) - 1);
-  int base = id * uShRows;
+  int rows = degree * (degree + 2);
   vec3 sum = vec3(0.0);
   for (int r = 0; r < rows; r++) {
-    sum += B[r] * fetchRow(uSh, base + r);
+    int idx = shBase + r;
+    vec3 raw = texelFetch(uSh, ivec2(idx & 4095, idx >> 12), 0).rgb;
+    vec3 coeff = ((raw * 255.0 - 128.0) * (1.0 / 127.0)) * uShScale[r];
+    sum += B[r] * coeff;
   }
   return sum;
 }
@@ -131,13 +140,14 @@ void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
   int slot = gl_InstanceID * ${QUADS_PER_INSTANCE} + gl_VertexID / 4;
   if (slot >= uDrawn) return;
-  int id = int(texelFetch(uOrder, ivec2(slot % ${TEXTURE_WIDTH}, slot / ${TEXTURE_WIDTH}), 0).r);
-  ivec2 at = ivec2((id % ${GEOMETRY_PER_ROW}) * ${GEOMETRY_TEXELS}, id / ${GEOMETRY_PER_ROW});
+  int id = int(texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).r);
+  ivec2 at = ivec2((id & 1023) * ${GEOMETRY_TEXELS}, id >> 10);
 
   vec4 mean = uintBitsToFloat(texelFetch(uGeometry, at, 0));               // xyz, alpha
   vec4 covA = uintBitsToFloat(texelFetch(uGeometry, at + ivec2(1, 0), 0)); // c00, c01, c02, c11
   vec4 covB = uintBitsToFloat(texelFetch(uGeometry, at + ivec2(2, 0), 0)); // c12, c22, omega, 0
-  vec3 dcBase = uintBitsToFloat(texelFetch(uGeometry, at + ivec2(3, 0), 0)).xyz;
+  uvec4 tail = texelFetch(uGeometry, at + ivec2(3, 0), 0);                 // dc.rgb, (shRowPtr<<2)|shLevel
+  vec3 dcBase = uintBitsToFloat(tail.xyz);
 
   float omega = covB.z;
   if (omega < uOmegaMin) return;
@@ -197,18 +207,20 @@ void main() {
       } else {
         vec3 vMod, bMod;
         if (uAppA == uAppB || uBlend >= 0.999) {
-          fetchVsnf(uAppB, id, vMod, bMod);
+          fetchVsnfB(id, vMod, bMod);
         } else if (uBlend <= 0.001) {
-          fetchVsnf(uAppA, id, vMod, bMod);
+          fetchVsnfA(id, vMod, bMod);
         } else {
           vec3 v0, b0, v1, b1;
-          fetchVsnf(uAppA, id, v0, b0);
-          fetchVsnf(uAppB, id, v1, b1);
+          fetchVsnfA(id, v0, b0);
+          fetchVsnfB(id, v1, b1);
           vMod = mix(v0, v1, uBlend);
           bMod = mix(b0, b1, uBlend);
         }
+        int shDeg = min(int(tail.w & 3u), uShCap);
+        int shBase = int(tail.w >> 2u);
         vec3 dcMod = dcBase * vMod + bMod;
-        vec3 restMod = evalRestSh(id, uShCap, dir) * vMod;
+        vec3 restMod = evalRestSh(shBase, shDeg, dir) * vMod;
         vec3 jRaw = ${float(SH_C0)} * dcMod + restMod + 0.5;
         if (uMode == ${MODE_IDS.indexOf('intrinsic')} || rings) {
           color = max(jRaw, 0.0);
@@ -319,7 +331,7 @@ flat out vec4 vColor;
 void main() {
   vec3 p = uW2C * (aFrom - uEye), q = uW2C * (aTo - uEye);
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-  const float near = 0.01;
+  const float near = 0.05;
   if (max(p.z, q.z) <= near) return;
   if (p.z < near) p = mix(q, p, (q.z - near) / (q.z - p.z));
   if (q.z < near) q = mix(p, q, (p.z - near) / (p.z - q.z));
@@ -407,7 +419,8 @@ export class Renderer {
     this.accumulation = gl.createFramebuffer();
     this.textures = {};
     this.drawn = 0;
-    this.modelMeta = { count: 0, shRows: 0, sDepth: 1.0 };
+    this.modelMeta = { count: 0, sDepth: 1.0, shScale: new Float32Array(45) };
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.disable(gl.DEPTH_TEST);
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -456,13 +469,8 @@ export class Renderer {
   setModel(model) {
     const gl = this.gl;
     const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    let shRows = model.shRows;
-    while (shRows > 0 && Math.ceil((model.count * shRows) / TEXTURE_WIDTH) > limit) {
-      shRows = shRows > 8 ? 8 : shRows > 3 ? 3 : 0;
-    }
-    const shTexels = model.count * shRows;
-    const shHeight = Math.max(1, Math.ceil(shTexels / TEXTURE_WIDTH));
-    const vsnfTexels = model.modes.length * model.count * 2;
+    const shHeight = Math.max(1, Math.ceil(model.totalShRows / TEXTURE_WIDTH));
+    const vsnfTexels = model.modes.length * model.count;
     const vsnfHeight = Math.max(1, Math.ceil(vsnfTexels / TEXTURE_WIDTH));
     const geometryHeight = Math.ceil(model.count / GEOMETRY_PER_ROW);
     if (Math.max(shHeight, vsnfHeight, geometryHeight) > limit) {
@@ -470,34 +478,24 @@ export class Renderer {
     }
 
     this.drawn = 0;
-    this.modelMeta = { count: model.count, shRows, sDepth: model.sDepth || 1.0 };
+    this.modelMeta = {
+      count: model.count,
+      sDepth: model.sDepth || 1.0,
+      shScale: model.shScale,
+    };
 
     this.#replaceTexture('order', gl.R32UI, TEXTURE_WIDTH, Math.ceil(model.count / TEXTURE_WIDTH));
 
-    this.#replaceTexture('sh', gl.RGB32F, TEXTURE_WIDTH, shHeight);
-    if (shTexels > 0) {
-      const shData = shRows === model.shRows ? model.sh : (() => {
-        const trimmed = new Float32Array(shTexels * 3);
-        for (let i = 0; i < model.count; i++) {
-          trimmed.set(model.sh.subarray(i * model.shRows * 3, (i * model.shRows + shRows) * 3), i * shRows * 3);
-        }
-        return trimmed;
-      })();
-      this.#uploadLinear(gl.RGB, gl.FLOAT, shData, shTexels, 3);
+    this.#replaceTexture('sh', gl.RGB8, TEXTURE_WIDTH, shHeight);
+    if (model.totalShRows > 0) {
+      this.#uploadLinear(gl.RGB, gl.UNSIGNED_BYTE, model.shU8, model.totalShRows, 3);
     }
 
-    this.#replaceTexture('vsnf', gl.RGB32F, TEXTURE_WIDTH, vsnfHeight);
-    const vsnfPacked = new Float32Array(vsnfTexels * 3);
-    for (let m = 0; m < model.modes.length; m++) {
-      const { v, b } = model.modes[m];
-      const base = m * model.count * 6;
-      for (let i = 0; i < model.count; i++) {
-        const o = base + i * 6, i3 = i * 3;
-        vsnfPacked[o] = v[i3]; vsnfPacked[o + 1] = v[i3 + 1]; vsnfPacked[o + 2] = v[i3 + 2];
-        vsnfPacked[o + 3] = b[i3]; vsnfPacked[o + 4] = b[i3 + 1]; vsnfPacked[o + 5] = b[i3 + 2];
-      }
-    }
-    this.#uploadLinear(gl.RGB, gl.FLOAT, vsnfPacked, vsnfTexels, 3);
+    this.#replaceTexture('vsnfV', gl.RGB8, TEXTURE_WIDTH, vsnfHeight);
+    this.#uploadLinear(gl.RGB, gl.UNSIGNED_BYTE, model.modeVU8, vsnfTexels, 3);
+
+    this.#replaceTexture('vsnfB', gl.RGB8, TEXTURE_WIDTH, vsnfHeight);
+    this.#uploadLinear(gl.RGB, gl.UNSIGNED_BYTE, model.modeBU8, vsnfTexels, 3);
 
     this.#replaceTexture('geometry', gl.RGBA32UI, TEXTURE_WIDTH, geometryHeight);
     this.#packGeometry(model);
@@ -506,7 +504,7 @@ export class Renderer {
     if (error !== gl.NO_ERROR) throw new Error(`WebGL upload error 0x${error.toString(16)}.`);
   }
 
-  #packGeometry({ count, xyz, alpha, cov, omega, dc }) {
+  #packGeometry({ count, xyz, alpha, cov, omega, dc, shRowPtr, shLevels }) {
     const gl = this.gl;
     const batchRows = 64, stride = GEOMETRY_TEXELS * 4;
     const bits = new Uint32Array(batchRows * TEXTURE_WIDTH * 4);
@@ -520,7 +518,8 @@ export class Renderer {
         values[o] = xyz[i3]; values[o + 1] = xyz[i3 + 1]; values[o + 2] = xyz[i3 + 2]; values[o + 3] = alpha[i];
         for (let c = 0; c < 6; c++) values[o + 4 + c] = cov[i6 + c];
         values[o + 10] = omega[i]; values[o + 11] = 0;
-        values[o + 12] = dc[i3]; values[o + 13] = dc[i3 + 1]; values[o + 14] = dc[i3 + 2]; values[o + 15] = 0;
+        values[o + 12] = dc[i3]; values[o + 13] = dc[i3 + 1]; values[o + 14] = dc[i3 + 2];
+        bits[o + 15] = shRowPtr[i] * 4 + (shLevels[i] & 3);
       }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, TEXTURE_WIDTH, Math.ceil(n / GEOMETRY_PER_ROW), gl.RGBA_INTEGER, gl.UNSIGNED_INT, bits);
     }
@@ -556,10 +555,6 @@ export class Renderer {
     return uniforms;
   }
 
-  /**
-   * Draws one frame.
-   *   panes: [{ from, to, mode, appA, appB, blend, shCap, betaD, betaB, bgSh, useDome, solidBg }]
-   */
   render({ view, panes, display, grid, segments, pixelRatio }) {
     const gl = this.gl;
     gl.viewport(0, 0, view.width, view.height);
@@ -583,7 +578,7 @@ export class Renderer {
 
     if (this.drawn > 0) {
       gl.bindVertexArray(this.quadArray);
-      ['order', 'geometry', 'sh', 'vsnf'].forEach((name, unit) => {
+      ['order', 'geometry', 'sh', 'vsnfV', 'vsnfB'].forEach((name, unit) => {
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, this.textures[name]);
       });
@@ -596,16 +591,25 @@ export class Renderer {
         gl.uniform1i(u.uOrder, 0);
         gl.uniform1i(u.uGeometry, 1);
         gl.uniform1i(u.uSh, 2);
-        gl.uniform1i(u.uVsnf, 3);
+        gl.uniform1i(u.uVsnfV, 3);
+        gl.uniform1i(u.uVsnfB, 4);
         gl.uniform1i(u.uDrawn, this.drawn);
         gl.uniform1i(u.uCount, this.modelMeta.count);
-        gl.uniform1i(u.uShRows, this.modelMeta.shRows);
         gl.uniform1i(u.uShCap, pane.shCap);
         gl.uniform1i(u.uMode, MODE_IDS.indexOf(pane.mode));
         gl.uniform1i(u.uAppA, pane.appA);
         gl.uniform1i(u.uAppB, pane.appB);
         gl.uniform1f(u.uBlend, pane.blend);
         gl.uniform1f(u.uSDepth, this.modelMeta.sDepth);
+        gl.uniform3fv(u.uShScale, this.modelMeta.shScale);
+        gl.uniform3fv(u.uVMinA, pane.modeA.vMin);
+        gl.uniform3fv(u.uVSpanA, pane.modeA.vSpan);
+        gl.uniform3fv(u.uBMinA, pane.modeA.bMin);
+        gl.uniform3fv(u.uBSpanA, pane.modeA.bSpan);
+        gl.uniform3fv(u.uVMinB, pane.modeB.vMin);
+        gl.uniform3fv(u.uVSpanB, pane.modeB.vSpan);
+        gl.uniform3fv(u.uBMinB, pane.modeB.bMin);
+        gl.uniform3fv(u.uBSpanB, pane.modeB.bSpan);
         gl.uniform3fv(u.uBetaD, pane.betaD);
         gl.uniform3fv(u.uBetaB, pane.betaB);
         gl.uniform1fv(u.uBgSh, pane.bgSh);
@@ -622,7 +626,6 @@ export class Renderer {
       gl.disable(gl.SCISSOR_TEST);
     }
 
-    // Resolve each pane onto its directional far-water dome B_inf(d_x, z^m) or studio solid backdrop
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);

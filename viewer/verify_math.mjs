@@ -78,9 +78,9 @@ const near = (a, b, tol = 1e-5) => assert.ok(Math.abs(a - b) <= tol, `Expected $
     const bytes = new Uint8Array(fs.readFileSync(npzPath));
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
     const model = await loadRsplatNpz(bytes, meta);
-    assert.equal(model.count, 150000);
+    assert.ok(model.count >= 250000, `Expected full Curacao splat count, got ${model.count}`);
     assert.equal(model.modes.length, 5);
-    assert.equal(model.shRows, 8);
+    assert.ok(model.maxDegree >= 2);
     assert.ok(model.hasPgso, 'Expected real PGSO omega variation in exported Curacao scene');
     const radRest = evaluateGaussianRadiance(model, 100, [0, 0, -2], { modeIndex: 0, rawModeIndex: 1, blend: 1 });
     const radRaw = evaluateGaussianRadiance(model, 100, [0, 0, -2], { modeIndex: 1, rawModeIndex: 1, blend: 0 });

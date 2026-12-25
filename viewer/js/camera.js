@@ -304,6 +304,18 @@ export class CameraPath {
   }
 }
 
+function solveSym3([a00, a01, a02, a11, a12, a22], [b0, b1, b2]) {
+  const c00 = a11 * a22 - a12 * a12, c01 = a02 * a12 - a01 * a22, c02 = a01 * a12 - a02 * a11;
+  const c11 = a00 * a22 - a02 * a02, c12 = a01 * a02 - a00 * a12, c22 = a00 * a11 - a01 * a01;
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (Math.abs(det) < 1e-9) return null;
+  return [
+    (c00 * b0 + c01 * b1 + c02 * b2) / det,
+    (c01 * b0 + c11 * b1 + c12 * b2) / det,
+    (c02 * b0 + c12 * b1 + c22 * b2) / det,
+  ];
+}
+
 export function frameScene(model, cameras, forcedUp = null) {
   const { count, xyz, alpha } = model;
   const step = Math.max(1, Math.floor(count / 4096));
@@ -319,7 +331,30 @@ export function frameScene(model, cameras, forcedUp = null) {
     const sorted = Float64Array.from(values).sort();
     return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
   };
-  const center = [xs, ys, zs].map((v) => quantile(v, 0.5));
+  let center = [xs, ys, zs].map((v) => quantile(v, 0.5));
+
+  // For multi-view / 360° rigs, triangulate the optical-axis focus center so orbit pivots on the foreground subject
+  if (cameras.length >= 3) {
+    const eps = 1e-2 * cameras.length;
+    const A = [eps, 0, 0, eps, 0, eps];
+    const rhs = center.map((c) => eps * c);
+    for (const { eye, rotation: R } of cameras) {
+      const [fx, fy, fz] = normalize([R[2], R[5], R[8]]);
+      const p00 = 1 - fx * fx, p01 = -fx * fy, p02 = -fx * fz;
+      const p11 = 1 - fy * fy, p12 = -fy * fz, p22 = 1 - fz * fz;
+      A[0] += p00; A[1] += p01; A[2] += p02; A[3] += p11; A[4] += p12; A[5] += p22;
+      rhs[0] += p00 * eye[0] + p01 * eye[1] + p02 * eye[2];
+      rhs[1] += p01 * eye[0] + p11 * eye[1] + p12 * eye[2];
+      rhs[2] += p02 * eye[0] + p12 * eye[1] + p22 * eye[2];
+    }
+    const solved = solveSym3(A, rhs);
+    if (solved && solved.every(Number.isFinite)) {
+      const refCam = cameras.find((c) => c.test) || cameras[0];
+      const fwd = [refCam.rotation[2], refCam.rotation[5], refCam.rotation[8]];
+      if (dot(add(solved, refCam.eye, -1), fwd) > 0.25) center = solved;
+    }
+  }
+
   const radii = [];
   let cov = [0, 0, 0, 0, 0, 0];
   for (let k = 0; k < xs.length; k++) {
@@ -327,7 +362,12 @@ export function frameScene(model, cameras, forcedUp = null) {
     radii.push(Math.hypot(dx, dy, dz));
     cov = [cov[0] + dx * dx, cov[1] + dx * dy, cov[2] + dx * dz, cov[3] + dy * dy, cov[4] + dy * dz, cov[5] + dz * dz];
   }
-  const radius = Math.max(quantile(radii, 0.9) || 1, 1e-2);
+  let radius = Math.max(quantile(radii, 0.85) || 1, 1e-2);
+  if (cameras.length >= 3) {
+    const camDists = cameras.map(({ eye }) => Math.hypot(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]));
+    const rigRadius = quantile(camDists, 0.5);
+    if (rigRadius > 0.1) radius = Math.min(radius, rigRadius * 1.6);
+  }
 
   let up = forcedUp;
   if (!up && cameras.length) {

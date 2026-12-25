@@ -631,6 +631,8 @@ function buildPaneDescriptor(modeId, appIdx, blendOverride = null, from = 0, to 
     mode: modeId,
     appA: state.rawModeIndex,
     appB: appIdx,
+    modeA: mRaw,
+    modeB: mCur,
     blend: s,
     shCap: state.shCap,
     betaD,

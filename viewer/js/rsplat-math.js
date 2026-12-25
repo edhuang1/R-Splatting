@@ -1,5 +1,5 @@
-// R-Splatting 3D math: 3D Gaussian covariance, Spherical Harmonics (deg 0..3),
-// VSNF cached affine SH modulation (v_i^m, b_i^m), 3D Beer-Lambert range transport,
+// R-Splatting 3D math: 3D Gaussian covariance, Spherical Harmonics (deg 0..3) with Compact Prefix
+// Storage (CPS), VSNF cached affine SH modulation (v_i^m, b_i^m), 3D Beer-Lambert range transport,
 // degree-2 SH directional far-water veiling dome B_inf(d, z^m), and PGSO expected opacity.
 
 export const SH_C0 = 0.28209479177387814;
@@ -10,7 +10,8 @@ export const SH_C3 = [
   -0.4570457994644658, 1.445305721320277, -0.5900435899266435,
 ];
 
-export const NEAR_Z = 0.05;
+// Match CUDA diff_gaussian_rasterization / FastGS near-plane culling (p_view.z <= 0.2f)
+export const NEAR_Z = 0.2;
 export const PIXEL_VARIANCE = 0.3;
 export const FRUSTUM_SLACK = 1.3;
 export const FOOTPRINT_SIGMA = 3.0;
@@ -18,13 +19,13 @@ export const RING_SIGMA = 2.0;
 export const MAX_ALPHA = 0.99;
 export const MIN_ALPHA = 1 / 255;
 
+export const PREFIX_ROWS = [0, 3, 8, 15];
 export const SH_BAND_NAMES = ['DC (ℓ=0)', 'ℓ = 1 (3)', 'ℓ = 2 (5)', 'ℓ = 3 (7)'];
-export const SH_BAND_RANGES = [[0, 0], [0, 3], [3, 8], [8, 15]]; // ranges within non-DC `sh` rows
+export const SH_BAND_RANGES = [[0, 0], [0, 3], [3, 8], [8, 15]];
 
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
 
-/** PGSO deterministic test-time expected opacity (Eq. in Sec. 3.3 of R-Splatting). */
 export function pgsoExpectedOpacity(mu, eta, sigmaMax = 2.0, gammaOmega = 1.0, useGate = true, useBound = true) {
   const sigma = sigmaMax * sigmoid(eta);
   const omega = useGate ? Math.exp(-gammaOmega * sigma * sigma) : 1.0;
@@ -33,7 +34,6 @@ export function pgsoExpectedOpacity(mu, eta, sigmaMax = 2.0, gammaOmega = 1.0, u
   return { alpha, omega, sigma };
 }
 
-/** Upper triangle [c00, c01, c02, c11, c12, c22] of Sigma = R diag(scale)^2 R^T from unit q = [w, x, y, z]. */
 export function covariance3FromScaleQuat([sx, sy, sz], [qw, qx, qy, qz]) {
   const n = Math.hypot(qw, qx, qy, qz) || 1;
   const w = qw / n, x = qx / n, y = qy / n, z = qz / n;
@@ -50,7 +50,6 @@ export function covariance3FromScaleQuat([sx, sy, sz], [qw, qx, qy, qz]) {
   ];
 }
 
-/** Real spherical harmonics Y_0..Y_15 at unit direction [x, y, z] (Inria 3DGS sign convention). */
 export function shBasis([x, y, z]) {
   const xx = x * x, yy = y * y, zz = z * z;
   return [
@@ -63,12 +62,10 @@ export function shBasis([x, y, z]) {
   ];
 }
 
-/** Unnormalized degree-2 SH dome basis phi(d) in net_modules/color_features_net.py (_sh_basis_deg2). */
 export function domeBasisDeg2([x, y, z]) {
   return [1, y, z, x, x * y, y * z, 3 * z * z - 1, x * z, x * x - y * y];
 }
 
-/** Evaluates directional far-water veiling dome B_inf(d, z^m) = sigmoid(phi(d) . bg_sh) in (0, 1)^3. */
 export function evalDirectionalDome(dir, bgSh) {
   const phi = domeBasisDeg2(dir);
   const out = [0, 0, 0];
@@ -80,7 +77,22 @@ export function evalDirectionalDome(dir, bgSh) {
   return out;
 }
 
-/** Evaluates full R-Splatting per-Gaussian radiance (VSNF SH modulation + 3D Beer-Lambert transport). */
+/** Decodes VSNF (v_i^m, b_i^m) on-demand for Gaussian i in mode m. */
+export function decodeGaussianVsnf(model, m, i) {
+  const mode = model.modes[m] || model.modes[0];
+  const mIdx = Math.min(m, model.modes.length - 1);
+  const o = (mIdx * model.count + i) * 3;
+  const v = [0, 1, 2].map((c) => (model.modeVU8[o + c] / 255) * mode.vSpan[c] + mode.vMin[c]);
+  const b = [0, 1, 2].map((c) => (model.modeBU8[o + c] / 255) * mode.bSpan[c] + mode.bMin[c]);
+  return { v, b };
+}
+
+/** Decodes non-DC CPS SH row r (0 <= r < activeRows) on-demand for Gaussian i. */
+export function decodeGaussianShRow(model, i, r) {
+  const o = (model.shRowPtr[i] + r) * 3;
+  return [0, 1, 2].map((c) => ((model.shU8[o + c] - 128) / 127) * model.shScale[r * 3 + c]);
+}
+
 export function evaluateGaussianRadiance(model, i, eye, {
   modeIndex = 0, rawModeIndex = 0, blend = 1, shCap = 3, gammaD = 1, gammaB = 1,
 } = {}) {
@@ -90,31 +102,34 @@ export function evaluateGaussianRadiance(model, i, eye, {
   const dir = [px * inv, py * inv, pz * inv];
   const dNorm = Math.min(5.0, Math.max(0.0, dist / Math.max(model.sDepth || 1.0, 1e-4)));
 
-  const mA = model.modes[rawModeIndex] || model.modes[0];
-  const mB = model.modes[modeIndex] || model.modes[0];
-  const s = mA === mB ? 1 : blend;
+  const mAIdx = Math.min(rawModeIndex, model.modes.length - 1);
+  const mBIdx = Math.min(modeIndex, model.modes.length - 1);
+  const mA = model.modes[mAIdx];
+  const mB = model.modes[mBIdx];
+  const modA = decodeGaussianVsnf(model, mAIdx, i);
+  const modB = decodeGaussianVsnf(model, mBIdx, i);
+  const s = mAIdx === mBIdx ? 1 : blend;
   const mix = (a, b) => a + (b - a) * s;
 
-  const v = [0, 1, 2].map((c) => mix(mA.v[i * 3 + c], mB.v[i * 3 + c]));
-  const b = [0, 1, 2].map((c) => mix(mA.b[i * 3 + c], mB.b[i * 3 + c]));
+  const v = [0, 1, 2].map((c) => mix(modA.v[c], modB.v[c]));
+  const b = [0, 1, 2].map((c) => mix(modA.b[c], modB.b[c]));
   const bgSh = Float32Array.from({ length: 27 }, (_, k) => mix(mA.bgSh[k], mB.bgSh[k]));
   const betaD = [0, 1, 2].map((c) => mix(mA.betaD[c], mB.betaD[c]) * gammaD);
   const betaB = [0, 1, 2].map((c) => mix(mA.betaB[c], mB.betaB[c]) * gammaB);
 
   const basis = shBasis(dir);
-  const deg = Math.min(shCap, model.maxDegree);
-  const activeRows = Math.min(model.shRows, (deg + 1) * (deg + 1) - 1);
+  const deg = Math.min(shCap, model.shLevels[i]);
+  const activeRows = PREFIX_ROWS[deg];
 
-  const jRaw = [0, 0, 0];
-  for (let c = 0; c < 3; c++) {
-    const dcMod = model.dc[i * 3 + c] * v[c] + b[c];
-    let rest = 0;
-    for (let r = 0; r < activeRows; r++) {
-      rest += basis[r + 1] * (model.sh[(i * model.shRows + r) * 3 + c] * v[c]);
-    }
-    jRaw[c] = SH_C0 * dcMod + rest + 0.5;
+  const rest = [0, 0, 0];
+  for (let r = 0; r < activeRows; r++) {
+    const row = decodeGaussianShRow(model, i, r);
+    rest[0] += basis[r + 1] * row[0];
+    rest[1] += basis[r + 1] * row[1];
+    rest[2] += basis[r + 1] * row[2];
   }
 
+  const jRaw = [0, 1, 2].map((c) => SH_C0 * (model.dc[i * 3 + c] * v[c] + b[c]) + rest[c] * v[c] + 0.5);
   const bInf = evalDirectionalDome(dir, bgSh);
   const tD = [0, 1, 2].map((c) => Math.exp(-dNorm * betaD[c]));
   const wB = [0, 1, 2].map((c) => 1 - Math.exp(-dNorm * betaB[c]));
@@ -124,27 +139,26 @@ export function evaluateGaussianRadiance(model, i, eye, {
   return { full, intrinsic, tD, veil, bInf, v, b, dNorm };
 }
 
-/** Per-band L2 SH norm [DC, l=1, l=2, l=3] for the Gaussian inspector card. */
 export function shBandNorms(model, i) {
   const dcNorm = Math.hypot(model.dc[i * 3], model.dc[i * 3 + 1], model.dc[i * 3 + 2]);
   const out = [dcNorm];
+  const level = model.shLevels[i];
   for (let deg = 1; deg <= 3; deg++) {
-    const [from, to] = SH_BAND_RANGES[deg];
-    if (model.shRows < to) {
+    if (level < deg) {
       out.push(null);
       continue;
     }
+    const [from, to] = SH_BAND_RANGES[deg];
     let sumSq = 0;
     for (let r = from; r < to; r++) {
-      const o = (i * model.shRows + r) * 3;
-      sumSq += model.sh[o] ** 2 + model.sh[o + 1] ** 2 + model.sh[o + 2] ** 2;
+      const row = decodeGaussianShRow(model, i, r);
+      sumSq += row[0] ** 2 + row[1] ** 2 + row[2] ** 2;
     }
     out.push(Math.sqrt(sumSq));
   }
   return out;
 }
 
-/** Jacobi eigendecomposition of a 3x3 symmetric matrix [a00, a01, a02, a11, a12, a22], ascending eigenvalues. */
 export function eigenSymmetric3([a00, a01, a02, a11, a12, a22]) {
   const A = [[a00, a01, a02], [a01, a11, a12], [a02, a12, a22]];
   const V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -165,7 +179,6 @@ export function eigenSymmetric3([a00, a01, a02, a11, a12, a22]) {
   return { values: order.map((i) => A[i][i]), vectors: order.map((i) => [V[0][i], V[1][i], V[2][i]]) };
 }
 
-/** Projects Gaussian i to screen space; matches SPLAT_VERTEX for exact click picking. */
 export function projectGaussian(model, i, { eye, w2c, focal, width, height }, display) {
   const omega = model.omega[i];
   if (omega < (display.omegaMin || 0)) return null;
@@ -196,7 +209,6 @@ export function projectGaussian(model, i, { eye, w2c, focal, width, height }, di
   };
 }
 
-/** 2-sigma 3D principal-plane ellipses (XY, XZ, YZ) of Gaussian i for world-space wireframe overlay. */
 export function ellipsoidRings(model, i, steps = 32) {
   const { values, vectors } = eigenSymmetric3(model.cov.subarray(i * 6, i * 6 + 6));
   const radii = values.map((v) => RING_SIGMA * Math.sqrt(Math.max(v, 0)));
