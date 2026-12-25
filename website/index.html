@@ -1,0 +1,1361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>R-Splatting: From Restoration to Reconstruction — Rethinking 3D Gaussian Splatting for Underwater Scenes</title>
+  <meta name="description" content="R-Splatting unifies multi-model underwater image restoration (UIR) priors and 3D Gaussian Splatting over one raw-anchored 3D geometry via View-Shared Neural Field (VSNF) and Per-Gaussian Stochastic Opacity (PGSO) at 218 FPS.">
+  <meta property="og:title" content="R-Splatting: Rethinking 3D Gaussian Splatting for Underwater Scenes">
+  <meta property="og:description" content="Unifying multi-model underwater image restoration and 3D Gaussian Splatting for real-time 218 FPS multi-appearance rendering and floater-free 3D geometry.">
+  <meta property="og:image" content="static/images/teaser.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+    onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --border: #e2e8f0;
+      --ocean-900: #0c2d48;
+      --ocean-700: #0e5a8a;
+      --ocean-600: #0284c7;
+      --ocean-100: #e0f2fe;
+      --crimson: #991b1b;
+      --rank1: #f9c0c0;
+      --rank2: #fee5c2;
+      --rank3: #fef4c5;
+      --radius: 14px;
+      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 10px 30px -10px rgba(12, 45, 72, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top Sticky Nav */
+    .topnav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topnav-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 0.98rem;
+      color: var(--ocean-900);
+      text-decoration: none;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #0284c7, #0d9488);
+    }
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      font-size: 0.88rem;
+      font-weight: 500;
+    }
+    .nav-links a {
+      color: var(--ink-muted);
+      text-decoration: none;
+      transition: color 0.15s;
+    }
+    .nav-links a:hover { color: var(--ocean-700); }
+
+    /* Hero */
+    .hero {
+      background: radial-gradient(1200px 420px at 50% -60px, #dbeafe 0%, rgba(224, 242, 254, 0.35) 52%, transparent 100%),
+                  linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 52px 24px 44px;
+    }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+    .hero-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: var(--ocean-100);
+      color: var(--ocean-700);
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      margin-bottom: 16px;
+    }
+    h1.paper-title {
+      font-family: 'Source Serif 4', Georgia, serif;
+      font-size: clamp(1.85rem, 3.6vw, 2.75rem);
+      line-height: 1.2;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0 auto 20px;
+      max-width: 960px;
+      letter-spacing: -0.015em;
+    }
+    h1.paper-title .accent {
+      background: linear-gradient(120deg, #0c4a6e, #0284c7 60%, #0d9488);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .authors {
+      font-size: 1.04rem;
+      font-weight: 500;
+      color: var(--ink);
+      margin-bottom: 10px;
+      line-height: 1.7;
+    }
+    .authors a {
+      color: var(--ocean-700);
+      text-decoration: none;
+      border-bottom: 1px dashed rgba(14, 90, 138, 0.35);
+    }
+    .authors a:hover { border-bottom-style: solid; }
+    .affiliations {
+      font-size: 0.9rem;
+      color: var(--ink-muted);
+      margin-bottom: 24px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 34px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 20px;
+      border-radius: 999px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: transform 0.15s, box-shadow 0.15s, background 0.15s;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+    }
+    .btn:hover {
+      transform: translateY(-1px);
+      box-shadow: var(--shadow-md);
+      border-color: #cbd5e1;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0c4a6e, #0284c7);
+      color: #ffffff;
+      border-color: transparent;
+    }
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #083344, #0369a1);
+    }
+    .btn svg { width: 17px; height: 17px; flex-shrink: 0; }
+
+    /* Stat Highlights */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 28px;
+      text-align: left;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .stat-val {
+      font-size: 1.55rem;
+      font-weight: 700;
+      color: var(--ocean-700);
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+    .stat-label {
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+      margin-top: 4px;
+      line-height: 1.35;
+    }
+
+    /* Cards & Sections */
+    section {
+      padding: 44px 24px;
+    }
+    section.alt-bg {
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .sec-title {
+      font-family: 'Source Serif 4', Georgia, serif;
+      font-size: 1.75rem;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0 0 8px;
+      letter-spacing: -0.01em;
+    }
+    .sec-sub {
+      color: var(--ink-muted);
+      font-size: 0.96rem;
+      margin: 0 0 24px;
+      max-width: 840px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .fig-img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 8px;
+      cursor: zoom-in;
+    }
+    .caption {
+      font-size: 0.88rem;
+      color: var(--ink-muted);
+      margin-top: 12px;
+      line-height: 1.55;
+    }
+
+    /* Abstract */
+    .abstract-box {
+      max-width: 900px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--ocean-600);
+      border-radius: 12px;
+      padding: 24px 28px;
+      box-shadow: var(--shadow-sm);
+      font-size: 0.98rem;
+      color: #1e293b;
+      text-align: justify;
+    }
+
+    /* Interactive Controls */
+    .pill-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    .pill-btn {
+      padding: 7px 15px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-muted);
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      font-family: inherit;
+    }
+    .pill-btn:hover {
+      border-color: var(--ocean-600);
+      color: var(--ocean-700);
+    }
+    .pill-btn.active {
+      background: var(--ocean-700);
+      color: #ffffff;
+      border-color: var(--ocean-700);
+    }
+    .mode-switch {
+      margin-left: auto;
+      display: inline-flex;
+      background: var(--surface-alt);
+      padding: 3px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .mode-switch button {
+      border: none;
+      background: transparent;
+      padding: 5px 13px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .mode-switch button.active {
+      background: var(--surface);
+      color: var(--ocean-900);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+
+    /* Before/After Curtain Slider */
+    .ba-stage {
+      position: relative;
+      width: 100%;
+      max-width: 960px;
+      margin: 0 auto;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #0f172a;
+      user-select: none;
+      touch-action: pan-y;
+      box-shadow: var(--shadow-md);
+      aspect-ratio: 16 / 10.6;
+    }
+    .ba-stage img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      pointer-events: none;
+    }
+    .ba-before-wrap {
+      position: absolute;
+      inset: 0;
+      clip-path: inset(0 50% 0 0);
+    }
+    .ba-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 3px;
+      background: #ffffff;
+      box-shadow: 0 0 10px rgba(0,0,0,0.45);
+      cursor: ew-resize;
+      transform: translateX(-50%);
+    }
+    .ba-knob {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: #ffffff;
+      color: var(--ocean-900);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+      font-weight: 700;
+      font-size: 0.9rem;
+    }
+    .ba-badge {
+      position: absolute;
+      top: 14px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: rgba(15, 23, 42, 0.72);
+      color: #ffffff;
+      backdrop-filter: blur(6px);
+      pointer-events: none;
+    }
+    .ba-badge.left { left: 14px; }
+    .ba-badge.right { right: 14px; background: rgba(14, 90, 138, 0.86); }
+
+    /* Interactive Demo 2: Style Transfer Switcher */
+    .ref-strip {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .ref-card {
+      border: 2px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--surface);
+      cursor: pointer;
+      padding: 0;
+      text-align: left;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+      font-family: inherit;
+    }
+    .ref-card:hover { transform: translateY(-2px); border-color: #94a3b8; }
+    .ref-card.active {
+      border-color: var(--ocean-600);
+      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.18);
+    }
+    .ref-card img {
+      width: 100%;
+      height: 68px;
+      object-fit: cover;
+      display: block;
+    }
+    .ref-card-title {
+      padding: 7px 9px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--ink);
+      display: block;
+    }
+    .dual-views {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .view-panel {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0f172a;
+    }
+    .view-panel img {
+      width: 100%;
+      display: block;
+      transition: opacity 0.18s ease;
+    }
+    .view-tag {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      background: rgba(15, 23, 42, 0.74);
+      color: #fff;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      font-weight: 600;
+    }
+
+    /* Interactive Demo 3: Beer-Lambert Explorer */
+    .decomp-layout {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .decomp-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .decomp-btn {
+      text-align: left;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      transition: all 0.15s;
+      font-family: inherit;
+    }
+    .decomp-btn:hover { border-color: var(--ocean-600); }
+    .decomp-btn.active {
+      background: var(--ocean-100);
+      border-color: var(--ocean-600);
+    }
+    .decomp-btn strong {
+      display: block;
+      font-size: 0.88rem;
+      color: var(--ocean-900);
+    }
+    .decomp-btn span {
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+    }
+    .decomp-viewer {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0f172a;
+    }
+    .decomp-viewer img {
+      width: 100%;
+      display: block;
+    }
+
+    /* Two-column insight grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    /* Benchmark Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+    }
+    table.bench {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+      white-space: nowrap;
+    }
+    table.bench th, table.bench td {
+      padding: 9px 12px;
+      text-align: center;
+      border-bottom: 1px solid var(--border);
+    }
+    table.bench th:first-child, table.bench td:first-child {
+      text-align: left;
+      font-weight: 600;
+      position: sticky;
+      left: 0;
+      background: inherit;
+    }
+    table.bench thead th {
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-weight: 700;
+    }
+    table.bench tbody tr { background: var(--surface); }
+    table.bench tbody tr.ours-row {
+      background: #f0f9ff;
+      font-weight: 600;
+    }
+    .r1 { background: var(--rank1) !important; font-weight: 700; border-radius: 4px; padding: 2px 6px; }
+    .r2 { background: var(--rank2) !important; text-decoration: underline; border-radius: 4px; padding: 2px 6px; }
+    .r3 { background: var(--rank3) !important; border-radius: 4px; padding: 2px 6px; }
+    .rank-legend {
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+      margin-top: 10px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    /* BibTeX */
+    .bib-wrap {
+      position: relative;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 12px;
+      padding: 20px 22px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.84rem;
+      overflow-x: auto;
+      line-height: 1.6;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      background: rgba(255,255,255,0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: 'Inter', sans-serif;
+    }
+    .copy-btn:hover { background: rgba(255,255,255,0.22); }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 23, 42, 0.88);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 92vh;
+      border-radius: 8px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+      background: #fff;
+    }
+
+    footer {
+      padding: 32px 24px 44px;
+      text-align: center;
+      font-size: 0.85rem;
+      color: var(--ink-muted);
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    @media (max-width: 860px) {
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+      .grid-2, .dual-views, .decomp-layout { grid-template-columns: 1fr; }
+      .ref-strip { grid-template-columns: repeat(3, 1fr); }
+      .mode-switch { margin-left: 0; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Sticky Navigation -->
+  <nav class="topnav">
+    <div class="topnav-inner">
+      <a href="#" class="brand"><span class="brand-dot"></span> R-Splatting</a>
+      <div class="nav-links">
+        <a href="#studio-3d" style="color:var(--ocean-700);font-weight:700;">3D WebGL2 Studio</a>
+        <a href="#interactive">Interactive Comparison</a>
+        <a href="#appearance-transfer">3D Style Transfer</a>
+        <a href="#decomposition">Beer–Lambert 3D</a>
+        <a href="#method">Method</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#dataset">BlueCoral3D</a>
+        <a href="#citation">BibTeX</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <header class="hero">
+    <div class="container" style="text-align:center;">
+      <div class="hero-tag">3D Gaussian Splatting &middot; Multi-Model Underwater Restoration &middot; Real-Time 218 FPS</div>
+      <h1 class="paper-title">
+        <span class="accent">From Restoration to Reconstruction:</span><br>
+        Rethinking 3D Gaussian Splatting for Underwater Scenes
+      </h1>
+
+      <div class="authors">
+        <a href="https://edhuang1.github.io/" target="_blank" rel="noopener">Guoxi Huang</a><sup>1,2,*</sup>,&nbsp;
+        Haoran Wang<sup>1</sup>,&nbsp;
+        Ge Gao<sup>1</sup>,&nbsp;
+        Zipeng Qi<sup>3</sup>,&nbsp;
+        Wenjun Lu<sup>4</sup>,&nbsp;
+        David R. Bull<sup>1</sup>,&nbsp;
+        Nantheera Anantrasirichai<sup>1</sup>
+      </div>
+      <div class="affiliations">
+        <sup>1</sup>School of Computer Science, University of Bristol &nbsp;&middot;&nbsp;
+        <sup>2</sup>School of Computer Science &amp; Digital Technologies, Aston University<br>
+        <sup>3</sup>XYZ Embodied AI &nbsp;&middot;&nbsp;
+        <sup>4</sup>School of Computer Science, The University of Sydney
+      </div>
+
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://arxiv.org/abs/2509.17789" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Paper (arXiv:2509.17789)
+        </a>
+        <a class="btn" href="viewer/?scene=curacao&compare=1" style="background:linear-gradient(135deg,#0f766e,#0d9488);color:#ffffff;border-color:transparent;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2.2"/><path d="M20.5 12c0 2-3.8 3.7-8.5 3.7S3.5 14 3.5 12 7.3 8.3 12 8.3s8.5 1.7 8.5 3.7zM12 3.5c2 0 3.7 3.8 3.7 8.5S14 20.5 12 20.5 8.3 16.7 8.3 12 10 3.5 12 3.5z"/></svg>
+          Interactive 3D Studio (WebGL2)
+        </a>
+        <a class="btn" href="https://github.com/edhuang1/R-Splatting" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5A11.5 11.5 0 0 0 .5 12.3c0 5.23 3.4 9.66 8.12 11.23.6.11.82-.26.82-.58v-2.04c-3.3.73-4-1.61-4-1.61-.54-1.4-1.33-1.77-1.33-1.77-1.08-.76.08-.74.08-.74 1.2.08 1.83 1.25 1.83 1.25 1.06 1.85 2.79 1.32 3.47 1.01.11-.78.42-1.32.76-1.62-2.64-.31-5.41-1.34-5.41-5.98 0-1.32.46-2.4 1.23-3.25-.12-.3-.53-1.54.12-3.2 0 0 1-.33 3.3 1.24a11.3 11.3 0 0 1 6 0c2.29-1.57 3.29-1.24 3.29-1.24.65 1.66.24 2.9.12 3.2.77.85 1.23 1.93 1.23 3.25 0 4.65-2.78 5.67-5.43 5.97.43.38.81 1.11.81 2.24v3.32c0 .32.22.7.83.58A11.51 11.51 0 0 0 23.5 12.3 11.5 11.5 0 0 0 12 .5z"/></svg>
+          Code (PyTorch / CUDA)
+        </a>
+        <a class="btn" href="https://huggingface.co/datasets/laputazz/R-Splatting-Datasets" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          BlueCoral3D Dataset (HuggingFace)
+        </a>
+        <a class="btn" href="#citation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9h6V3H6v6zm0 12h6v-6H6v6zm12-12h-6V3h6v6zm-6 12h6v-6h-6v6z"/></svg>
+          BibTeX
+        </a>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-val">218 FPS</div>
+          <div class="stat-label">Cached real-time rendering ($2.94\,\text{ms}$ steady-state at $1795\times1189$ on RTX 4090)</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">0.21 GPU h</div>
+          <div class="stat-label">From-scratch 3D optimization without pretrained 2D appearance backbones</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">&minus;35% AbsRel</div>
+          <div class="stat-label">Sparse 3D depth error cut from $0.045$ (3DGS) to $0.029$ ($\delta_1=0.985$) on $360^\circ$ BlueCoral3D</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">10.33 &Delta;E<sub>00</sub></div>
+          <div class="stat-label">Lowest submerged chart neutral color error &amp; #1 overall TRAC contrast ($46.66$ / $39.12$)</div>
+        </div>
+      </div>
+
+      <div class="card" style="padding:18px;">
+        <img class="fig-img" src="static/images/teaser.jpg" alt="R-Splatting Teaser" data-zoom>
+        <div class="caption" style="text-align:left;">
+          <strong>Fig. 1 &mdash; Unifying Multi-Model Underwater Image Restoration (UIR) and 3DGS.</strong>
+          (a) Preprocessing training views with a single 2D UIR model introduces cross-view inconsistencies and mid-water floating artifacts in 3DGS, whereas <strong>R-Splatting</strong> reconstructs crisp, floater-free 3D geometry by reconciling raw captures and diverse restored appearances over one raw-anchored scene.
+          (b) Caching modulated spherical harmonics and Beer&ndash;Lambert medium parameters once per appearance renders diverse restored, raw, and reference-guided water conditions in real time.
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Abstract -->
+  <section>
+    <div class="container">
+      <div class="abstract-box">
+        <strong style="display:block;font-family:'Source Serif 4',serif;font-size:1.2rem;margin-bottom:8px;color:var(--ocean-900);">Abstract</strong>
+        Underwater 3D reconstruction must contend with wavelength-selective absorption, scattering veil, and sweeping caustics that obscure distant structures, distort color, and bake mid-water floaters into radiance fields. Single-medium physical 3D models remain ill-posed without restoration priors, whereas cascading 2D underwater image restoration (UIR) models either corrupts 3D geometry through cross-view inconsistencies and single-model bias or forfeits real-time rendering. We present <strong>Restoration Splatting (R-Splatting)</strong>, which turns cross-model disparities among multiple 2D restorers from conflicting targets into complementary medium observations of one raw-anchored 3D Gaussian scene. To harvest multi-UIR priors without pretrained 2D backbones or per-frame neural latency, a <strong>View-Shared Neural Field (VSNF)</strong> factors intrinsic spherical-harmonic color adaptation and 3D Beer&ndash;Lambert transport onto a view-invariant appearance space, caching modulated parameters once per medium state for real-time rendering across raw, restored, and reference-guided water conditions. In parallel, <strong>Per-Gaussian Stochastic Opacity (PGSO)</strong> calibrates 3D primitive reliability from cross-view opacity-gradient sign conflict alongside ray depth-variance regularization, eliminating floaters without global opacity resets that erode fine coral geometry. Evaluated with our physics-calibrated <strong>Track-Referenced Assessment of Contrast (TRAC)</strong> across SeaThru-NeRF and our six-scene $360^\circ$ <strong>BlueCoral3D</strong> benchmark, R-Splatting achieves top overall surface contrast, lowest submerged-chart neutral color error at $\Delta E_{00}=10.33$, a $35\%$ sparse depth error reduction over 3DGS on BlueCoral3D from $0.045$ to $0.029$, and $218$\,FPS cached rendering.
+      </div>
+    </div>
+  </section>
+
+  <!-- Live WebGL2 3D Underwater Radiance Studio -->
+  <section id="studio-3d" class="alt-bg">
+    <div class="container">
+      <div style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:16px;">
+        <div>
+          <h2 class="sec-title" style="margin-bottom:6px;">Interactive WebGL2 3D Underwater Radiance Studio</h2>
+          <p class="sec-sub" style="margin-bottom:0;">Orbit freely in 3D across 8 real <strong>SeaThru-NeRF</strong> &amp; <strong>BlueCoral3D 360&deg;</strong> checkpoints, switch live across cached VSNF medium appearances (Raw, Multi-UIR Restored $m^*$, and Zero-Shot Optical Ref), drag a 3D split-screen wipe, dial 3D Beer&ndash;Lambert $\beta_d / \beta_b$, and inspect PGSO reliability $\omega_i$.</p>
+        </div>
+        <a class="btn btn-primary" id="studioFullscreenLink" href="viewer/?scene=curacao&compare=1" target="_blank" rel="noopener" style="white-space:nowrap;">
+          Open Fullscreen 3D Studio &#8599;
+        </a>
+      </div>
+
+      <div class="pill-bar" id="studioSceneBar">
+        <button class="pill-btn active" data-3d-scene="curacao">SeaThru &middot; Cura&ccedil;ao</button>
+        <button class="pill-btn" data-3d-scene="panama">SeaThru &middot; Panama</button>
+        <button class="pill-btn" data-3d-scene="iui3_redsea">SeaThru &middot; IUI3 Red Sea</button>
+        <button class="pill-btn" data-3d-scene="japanese_gardens">SeaThru &middot; Japanese Gardens</button>
+        <button class="pill-btn" data-3d-scene="bluecoral_s1">BlueCoral3D &middot; Scene 1</button>
+        <button class="pill-btn" data-3d-scene="bluecoral_s2">BlueCoral3D &middot; Scene 2</button>
+        <button class="pill-btn" data-3d-scene="bluecoral_s3">BlueCoral3D &middot; Scene 3</button>
+        <button class="pill-btn" data-3d-scene="bluecoral_s4">BlueCoral3D &middot; Scene 4</button>
+      </div>
+
+      <div id="studioEmbedWrap" style="position:relative;height:620px;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:#091520;box-shadow:var(--shadow-md);">
+        <div id="studioPoster" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:linear-gradient(180deg,rgba(9,21,32,0.72),rgba(9,21,32,0.88)),url('static/images/slider/curacao_restored.jpg') center/cover no-repeat;color:#ffffff;">
+          <div style="padding:5px 12px;border-radius:999px;background:rgba(15,118,110,0.35);border:1px solid rgba(94,234,212,0.45);font-size:0.8rem;font-weight:600;color:#99f6e4;">Zero-Build WebGL2 &middot; Up to 850k EWA 3D Gaussians &middot; CPS Adaptive SH &amp; 5 Cached VSNF Mediums</div>
+          <h3 style="margin:0;font-family:'Source Serif 4',Georgia,serif;font-size:1.65rem;font-weight:700;">Explore R-Splatting Checkpoints Live in 3D</h3>
+          <p style="margin:0;max-width:560px;font-size:0.92rem;color:#cbd5e1;line-height:1.55;">Click below to stream the selected 3D Gaussian checkpoint into an interactive WebGL2 viewport with live Raw-vs-Restored 3D split wipe, Beer&ndash;Lambert sliders, and Alt+click Gaussian inspection.</p>
+          <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:4px;">
+            <button type="button" id="launchInlineStudio" class="btn" style="background:#14b8a6;color:#042f2e;border:0;font-weight:700;cursor:pointer;">
+              &#9654; Launch Inline 3D Viewport
+            </button>
+            <a class="btn" href="viewer/?scene=curacao&compare=1" target="_blank" rel="noopener" style="background:rgba(255,255,255,0.12);color:#ffffff;border-color:rgba(255,255,255,0.28);">
+              Fullscreen Window &#8599;
+            </a>
+          </div>
+        </div>
+        <iframe id="studioIframe" title="R-Splatting Interactive 3D WebGL2 Studio" style="width:100%;height:100%;border:0;display:none;" allow="fullscreen"></iframe>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      let current3d = 'curacao';
+      let launched = false;
+      const bar = document.getElementById('studioSceneBar');
+      const poster = document.getElementById('studioPoster');
+      const frame = document.getElementById('studioIframe');
+      const fullLink = document.getElementById('studioFullscreenLink');
+      const launchBtn = document.getElementById('launchInlineStudio');
+      function mount3d(sceneId) {
+        current3d = sceneId;
+        const url = 'viewer/?scene=' + encodeURIComponent(sceneId) + '&compare=1';
+        fullLink.href = url;
+        if (launched) {
+          poster.style.display = 'none';
+          frame.style.display = 'block';
+          frame.src = url;
+        }
+      }
+      launchBtn.addEventListener('click', function () {
+        launched = true;
+        mount3d(current3d);
+      });
+      bar.querySelectorAll('[data-3d-scene]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          bar.querySelectorAll('[data-3d-scene]').forEach(function (b) { b.classList.remove('active'); });
+          btn.classList.add('active');
+          launched = true;
+          mount3d(btn.getAttribute('data-3d-scene'));
+        });
+      });
+    })();
+  </script>
+
+  <!-- Interactive Demo 1: Before / After Slider -->
+  <section id="interactive">
+    <div class="container">
+      <h2 class="sec-title">Interactive 3D Restoration &amp; Geometry Comparison</h2>
+      <p class="sec-sub">Drag the curtain across held-out test views (zero test-time latent fitting) to compare raw degraded underwater observations against <strong>R-Splatting</strong> restored 3D rendering and expected 3D Gaussian depth.</p>
+
+      <div class="pill-bar">
+        <button class="pill-btn active" data-scene="curacao">SeaThru-NeRF &middot; Cura&ccedil;ao</button>
+        <button class="pill-btn" data-scene="panama">SeaThru-NeRF &middot; Panama</button>
+        <button class="pill-btn" data-scene="jg">SeaThru-NeRF &middot; Japanese Gardens</button>
+        <button class="pill-btn" data-scene="scene1">BlueCoral3D &middot; Scene 1 (360&deg;)</button>
+        <button class="pill-btn" data-scene="scene4">BlueCoral3D &middot; Scene 4 (360&deg;)</button>
+
+        <div class="mode-switch">
+          <button class="active" data-RightMode="restored">Restored 3D RGB</button>
+          <button data-RightMode="depth">3D Expected Depth</button>
+        </div>
+      </div>
+
+      <div class="ba-stage" id="baStage">
+        <img id="baAfter" src="static/images/slider/curacao_restored.jpg" alt="R-Splatting Output">
+        <div class="ba-before-wrap" id="baBeforeWrap">
+          <img id="baBefore" src="static/images/slider/curacao_raw.jpg" alt="Raw Degraded Underwater View">
+        </div>
+        <div class="ba-badge left">Raw Underwater View</div>
+        <div class="ba-badge right" id="baRightBadge">R-Splatting (Restored 3D, 218 FPS)</div>
+        <div class="ba-handle" id="baHandle"><div class="ba-knob">&harr;</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive Demo 2: Zero-Shot 3D Appearance Transfer -->
+  <section id="appearance-transfer">
+    <div class="container">
+      <h2 class="sec-title">Zero-Shot 3D Medium Appearance Transfer</h2>
+      <p class="sec-sub">Click any external optical reference below to switch the cached VSNF latent code $\mathbf{z}^m \in \mathbb{S}^{d_z-1}$ over <strong>one shared 3D reef geometry</strong> on BlueCoral3D Scene 1. Foreground coral maintains natural local coloration while far-field attenuation and downwelling adapt in 3D.</p>
+
+      <div class="card">
+        <div class="ref-strip" id="refStrip">
+          <button class="ref-card active" data-style="1">
+            <img src="static/images/styles/ref_v1.jpg" alt="V1 Clear Dehazed">
+            <span class="ref-card-title">V1 &middot; Clear Dehazed</span>
+          </button>
+          <button class="ref-card" data-style="2">
+            <img src="static/images/styles/ref_v2.jpg" alt="V2 Turbid Scattering">
+            <span class="ref-card-title">V2 &middot; Turbid Scattering</span>
+          </button>
+          <button class="ref-card" data-style="3">
+            <img src="static/images/styles/ref_v3.jpg" alt="V3 Deep Pelagic">
+            <span class="ref-card-title">V3 &middot; Deep Pelagic</span>
+          </button>
+          <button class="ref-card" data-style="4">
+            <img src="static/images/styles/ref_v4.jpg" alt="V4 Sunlit Shallow">
+            <span class="ref-card-title">V4 &middot; Sunlit Shallow</span>
+          </button>
+          <button class="ref-card" data-style="5">
+            <img src="static/images/styles/ref_v5.jpg" alt="V5 Coastal Emerald">
+            <span class="ref-card-title">V5 &middot; Coastal Emerald</span>
+          </button>
+        </div>
+
+        <div class="dual-views">
+          <div class="view-panel">
+            <img id="styleView1" src="static/images/styles/view1_v1.jpg" alt="View 1 Render">
+            <div class="view-tag" id="styleTag1">Camera View 1 &mdash; V1 Clear Dehazed</div>
+          </div>
+          <div class="view-panel">
+            <img id="styleView2" src="static/images/styles/view2_v1.jpg" alt="View 2 Render">
+            <div class="view-tag" id="styleTag2">Camera View 2 &mdash; V1 Clear Dehazed</div>
+          </div>
+        </div>
+
+        <div style="margin-top:20px;">
+          <img class="fig-img" src="static/images/diverse_appearances.jpg" alt="Diagonal Band Sweep Across V1-V5" data-zoom>
+          <div class="caption"><strong>Continuous Geometry Across Five 3D Radiative-Transfer Regimes.</strong> Diagonal band sweep across V1&ndash;V5 confirms pixel-exact structural alignment across band boundaries while synthesizing distinct far-field turbidity and solar downwelling.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive Demo 3: Physical 3D Beer-Lambert Decomposition -->
+  <section id="decomposition" class="alt-bg">
+    <div class="container">
+      <h2 class="sec-title">Physical 3D Beer&ndash;Lambert Medium Decomposition</h2>
+      <p class="sec-sub">Inspect how VSNF factors pixel radiance $C^m(x)$ into intrinsic surface reflectance $J^m$, range-dependent direct transmission $T_d = e^{-\boldsymbol{\beta}_d\tilde{d}}$, and directional far-water veiling $B_\infty(\mathbf{d},\mathbf{z}^m)$ at fixed 3D Gaussian geometry.</p>
+
+      <div class="pill-bar">
+        <button class="pill-btn active" data-decomp-scene="jg">SeaThru-NeRF &middot; Japanese Gardens</button>
+        <button class="pill-btn" data-decomp-scene="s2">BlueCoral3D &middot; Scene 2</button>
+      </div>
+
+      <div class="card decomp-layout">
+        <div class="decomp-steps" id="decompSteps">
+          <button class="decomp-btn active" data-comp="I0">
+            <strong>1. Raw Hazy Render ($I^0$)</strong>
+            <span>Observed underwater medium ($\mathbf{z}^0$) with range veil</span>
+          </button>
+          <button class="decomp-btn" data-comp="J0">
+            <strong>2. Medium-Stripped ($J^0$)</strong>
+            <span>Analytic range haze removed ($\boldsymbol{\beta}_d,\boldsymbol{\beta}_b = \mathbf{0}$)</span>
+          </button>
+          <button class="decomp-btn" data-comp="Td">
+            <strong>3. Direct 3D Transmission ($T_d$)</strong>
+            <span>Neutral near-field, cyan shift on distant reefs</span>
+          </button>
+          <button class="decomp-btn" data-comp="B">
+            <strong>4. Backscatter Veil ($B$)</strong>
+            <span>Depth- &amp; direction-dependent water-column dome</span>
+          </button>
+          <button class="decomp-btn" data-comp="Jm">
+            <strong>5. Multi-UIR Restored ($J^{m^*}$)</strong>
+            <span>Full intrinsic chromaticity &amp; contrast recovery</span>
+          </button>
+        </div>
+        <div>
+          <div class="decomp-viewer">
+            <img id="decompImg" src="static/images/decomp/jg_I0.jpg" alt="Beer-Lambert Component">
+          </div>
+          <div class="caption" id="decompCaption">
+            <strong>Raw Hazy Render ($I^0$):</strong> Full radiative-transfer rendering in the observed water medium, reproducing depth-dependent blue-green veiling and red-channel attenuation.
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <img class="fig-img" src="static/images/medium_decomposition.jpg" alt="Medium Transport Decomposition Figure" data-zoom>
+      </div>
+    </div>
+  </section>
+
+  <!-- Method Overview -->
+  <section id="method">
+    <div class="container">
+      <h2 class="sec-title">Method: Restoration Splatting</h2>
+      <p class="sec-sub">Instead of cascading 2D restorers before or after 3DGS, R-Splatting treats diverse 2D UIR models as complementary medium observations of one raw-anchored 3D Gaussian scene.</p>
+
+      <div class="card" style="margin-bottom:20px;">
+        <img class="fig-img" src="static/images/framework.png" alt="R-Splatting Framework Overview" data-zoom>
+        <div class="caption">
+          <strong>Overview of R-Splatting.</strong> Offline UIR models generate $M$ restored sets combined with raw views ($M{+}1$ sets). Encoder $\mathcal{E}$ maps views onto a view-invariant hyperspherical appearance space $\mathbb{S}^{d_z-1}$. For any target appearance $\mathbf{z}^m$, <strong>VSNF</strong> runs <em>once</em> to cache modulated intrinsic SH $\widehat{sh}_i^m$ and 33-D medium parameters $(B_\infty,\boldsymbol{\beta}_d,\boldsymbol{\beta}_b)$ for analytic Beer&ndash;Lambert splatting over shared 3D Gaussians calibrated by <strong>PGSO</strong> reliability and single-pass ray depth-variance regularization $\mathcal{L}_{\mathrm{dv}}$.
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:1.08rem;color:var(--ocean-900);">Why Sequential 2D UIR + 3DGS Breaks Down</h3>
+          <img class="fig-img" src="static/images/reflect.jpg" alt="Cross-View and Intra-View UIR Inconsistencies" data-zoom>
+          <div class="caption">
+            <strong>(a) Cross-view inconsistency:</strong> Frame-wise 2D UIR exaggerates moving caustic glare across viewpoints, spawning mid-water 3D floaters.
+            <strong>(b) Intra-view discrepancy:</strong> Individual UIR models carry distinct chromatic and contrast biases; naive multi-UIR pooling blurs shared Gaussians.
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
+          <div>
+            <h3 style="margin:0 0 10px;font-size:1.08rem;color:var(--ocean-900);">View-Invariant Latents &amp; One-Time Caching</h3>
+            <img class="fig-img" src="static/images/contrastive_latents.png" alt="View-Invariant Contrastive Appearance Latents" data-zoom>
+            <div class="caption">Multi-scale spatial mean&ndash;std pooling without instance normalization discards 2D layout while multi-positive contrastive alignment pulls same-mode views into compact clusters on $\mathbb{S}^{d_z-1}$.</div>
+          </div>
+          <div>
+            <h3 style="margin:0 0 10px;font-size:1.08rem;color:var(--ocean-900);">5.4&times; Faster Than Per-View Neural Fields</h3>
+            <img class="fig-img" src="static/images/render_latency.png" alt="Per-View Rendering Latency" data-zoom>
+            <div class="caption">Modulating SH coefficients before rasterization makes neural evaluation view-independent ($3.83\,\text{ms}$ amortized; $2.94\,\text{ms}$ steady-state vs. $500{+}\,\text{ms}$ for 2D UIR post-processing).</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Quantitative & Qualitative Benchmarks -->
+  <section id="benchmarks" class="alt-bg">
+    <div class="container">
+      <h2 class="sec-title">Quantitative &amp; Qualitative Benchmarks</h2>
+      <p class="sec-sub">Evaluated under full-image novel-view synthesis with frozen parameters (zero test-time latent fitting) using physics-calibrated <strong>Track-Referenced Assessment of Contrast (TRAC)</strong>, submerged DGK color charts ($\Delta E_{00}$), multi-view depth consistency ($\epsilon_{\mathrm{geo}}$), and COLMAP SfM landmarks ($\mathrm{AbsRel}$, $\delta_1$).</p>
+
+      <div class="pill-bar" id="benchTabs">
+        <button class="pill-btn active" data-tab="tab-seathru">SeaThru-NeRF (Contrast, Color, Depth &amp; Speed)</button>
+        <button class="pill-btn" data-tab="tab-bluecoral">BlueCoral3D 360&deg; (Contrast, Color &amp; Depth)</button>
+        <button class="pill-btn" data-tab="tab-fidelity">Raw Novel-View Fidelity (PSNR / SSIM / LPIPS)</button>
+      </div>
+
+      <!-- Tab 1: SeaThru-NeRF -->
+      <div class="bench-pane" id="tab-seathru">
+        <div class="table-wrap">
+          <table class="bench">
+            <thead>
+              <tr>
+                <th>Method</th>
+                <th>Cura&ccedil;ao TRAC&uarr;</th>
+                <th>Panama TRAC&uarr;</th>
+                <th>IUI3 TRAC&uarr;</th>
+                <th>Jap. Gardens TRAC&uarr;</th>
+                <th>Overall TRAC&uarr;</th>
+                <th>$\epsilon_{\mathrm{geo}}$&darr;</th>
+                <th>Chart Gray $\Delta E_{00}$&darr;</th>
+                <th>Chart All $\Delta E_{00}$&darr;</th>
+                <th>Train (GPU h)&darr;</th>
+                <th>FPS&uarr;</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>3DGS</td><td>41.66</td><td>39.10</td><td>46.31</td><td>39.54</td><td>41.63</td><td>0.0158</td><td>12.22</td><td><span class="r3">18.67</span></td><td><span class="r1">0.19</span></td><td><span class="r1">265</span></td></tr>
+              <tr><td>WildGaussian</td><td>38.92</td><td>37.57</td><td>33.97</td><td>37.55</td><td>36.98</td><td>0.0148</td><td>15.02</td><td>21.46</td><td>0.99</td><td>98</td></tr>
+              <tr><td>GS-W</td><td>37.66</td><td>35.57</td><td>46.99</td><td>35.63</td><td>38.88</td><td><span class="r3">0.0125</span></td><td>13.11</td><td>20.38</td><td>2.88</td><td>54</td></tr>
+              <tr><td>UIR + 3DGS</td><td>36.85</td><td>37.09</td><td>44.71</td><td>38.70</td><td>39.30</td><td>0.0180</td><td>12.16</td><td><span class="r1">18.40</span></td><td><span class="r2">0.20</span></td><td><span class="r2">238</span></td></tr>
+              <tr><td>SeaThru-NeRF</td><td>36.36</td><td>33.60</td><td>45.42</td><td>35.50</td><td>37.63</td><td><span class="r2">0.0115</span></td><td><span class="r3">11.99</span></td><td>20.60</td><td>0.41</td><td>&lt;1</td></tr>
+              <tr><td>SeaSplat</td><td><span class="r1">49.50</span></td><td><span class="r1">46.84</span></td><td><span class="r1">48.16</span></td><td>32.64</td><td><span class="r3">44.12</span></td><td><span class="r1">0.0044</span></td><td>12.88</td><td>18.98</td><td>2.02</td><td>137</td></tr>
+              <tr><td>UW-GS</td><td><span class="r3">48.64</span></td><td><span class="r3">44.55</span></td><td><span class="r3">47.21</span></td><td><span class="r3">43.07</span></td><td><span class="r2">45.86</span></td><td>0.0133</td><td><span class="r2">11.66</span></td><td><span class="r2">18.63</span></td><td>0.50</td><td>30</td></tr>
+              <tr><td>WaterSplatting</td><td>43.62</td><td>40.34</td><td>43.86</td><td><span class="r2">43.60</span></td><td>42.85</td><td>0.0127</td><td>12.79</td><td>21.11</td><td>0.58</td><td>143</td></tr>
+              <tr class="ours-row"><td>R-Splatting (Ours)</td><td><span class="r2">49.35</span></td><td><span class="r2">45.43</span></td><td><span class="r2">47.60</span></td><td><span class="r1">44.28</span></td><td><span class="r1">46.66</span></td><td>0.0126</td><td><span class="r1">10.33</span></td><td>18.92</td><td><span class="r3">0.21</span></td><td><span class="r3">218</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab 2: BlueCoral3D -->
+      <div class="bench-pane" id="tab-bluecoral" style="display:none;">
+        <div class="table-wrap">
+          <table class="bench">
+            <thead>
+              <tr>
+                <th>Method</th>
+                <th>Scene 1 TRAC&uarr; / AbsRel&darr;</th>
+                <th>Scene 2 TRAC&uarr; / AbsRel&darr;</th>
+                <th>Scene 3 TRAC&uarr; / AbsRel&darr;</th>
+                <th>Scene 4 TRAC&uarr; / AbsRel&darr;</th>
+                <th>Overall TRAC&uarr;</th>
+                <th>Mean UCIQE&uarr;</th>
+                <th>Mean AbsRel&darr;</th>
+                <th>$\epsilon_{\mathrm{geo}}$&darr;</th>
+                <th>SfM $\delta_1$&uarr;</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>3DGS</td><td><span class="r2">40.43</span> / 0.040</td><td><span class="r3">38.33</span> / 0.052</td><td>34.98 / 0.051</td><td><span class="r1">40.18</span> / 0.037</td><td><span class="r2">38.46</span></td><td><span class="r2">0.393</span></td><td>0.045</td><td>0.0208</td><td>0.971</td></tr>
+              <tr><td>WildGaussian</td><td>31.40 / <span class="r2">0.022</span></td><td>26.96 / <span class="r3">0.030</span></td><td>16.70 / 0.063</td><td>33.32 / <span class="r3">0.022</span></td><td>26.51</td><td>0.385</td><td>0.034</td><td><span class="r3">0.0168</span></td><td>0.978</td></tr>
+              <tr><td>GS-W</td><td>33.07 / 0.029</td><td>26.68 / <span class="r2">0.029</span></td><td>16.79 / 0.049</td><td>30.99 / 0.028</td><td>26.32</td><td>0.368</td><td>0.034</td><td>0.0198</td><td>0.971</td></tr>
+              <tr><td>UIR + 3DGS</td><td><span class="r3">39.80</span> / 0.041</td><td><span class="r2">38.59</span> / 0.048</td><td>34.69 / 0.048</td><td><span class="r3">39.50</span> / 0.033</td><td><span class="r3">38.12</span></td><td>0.376</td><td>0.043</td><td>0.0203</td><td>0.968</td></tr>
+              <tr><td>SeaThru-NeRF</td><td>17.04 / 0.033</td><td>15.24 / 0.053</td><td>4.81 / 0.130</td><td>16.25 / 0.034</td><td>12.12</td><td>0.367</td><td>0.063</td><td><span class="r1">0.0132</span></td><td>0.920</td></tr>
+              <tr><td>SeaSplat</td><td>37.25 / <span class="r1">0.017</span></td><td>33.90 / <span class="r1">0.017</span></td><td><span class="r3">36.76</span> / <span class="r3">0.035</span></td><td>37.52 / <span class="r1">0.019</span></td><td>36.34</td><td>0.370</td><td><span class="r1">0.022</span></td><td>0.0188</td><td><span class="r1">0.995</span></td></tr>
+              <tr><td>UW-GS</td><td>39.30 / 0.039</td><td>38.01 / 0.040</td><td><span class="r1">38.60</span> / <span class="r2">0.030</span></td><td>34.15 / 0.040</td><td>37.49</td><td>0.382</td><td>0.037</td><td>0.0189</td><td>0.965</td></tr>
+              <tr><td>WaterSplatting</td><td>30.30 / 0.030</td><td>26.63 / 0.037</td><td>19.87 / <span class="r1">0.029</span></td><td>26.21 / <span class="r2">0.021</span></td><td>25.56</td><td>0.271</td><td><span class="r2">0.029</span></td><td><span class="r2">0.0161</span></td><td><span class="r3">0.984</span></td></tr>
+              <tr><td>RUSplatting</td><td>36.42 / 0.049</td><td>38.29 / 0.081</td><td><span class="r2">37.81</span> / 0.039</td><td>38.48 / 0.047</td><td>37.75</td><td><span class="r3">0.390</span></td><td>0.054</td><td>0.0186</td><td>0.941</td></tr>
+              <tr class="ours-row"><td>R-Splatting (Ours)</td><td><span class="r1">40.47</span> / <span class="r2">0.022</span></td><td><span class="r1">40.47</span> / 0.037</td><td>35.67 / 0.036</td><td><span class="r2">39.93</span> / <span class="r3">0.022</span></td><td><span class="r1">39.12</span></td><td><span class="r1">0.404</span></td><td><span class="r2">0.029</span></td><td>0.0181</td><td><span class="r2">0.985</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab 3: Novel-View Fidelity -->
+      <div class="bench-pane" id="tab-fidelity" style="display:none;">
+        <div class="table-wrap">
+          <table class="bench">
+            <thead>
+              <tr>
+                <th>Method</th>
+                <th>Cura&ccedil;ao PSNR / SSIM</th>
+                <th>Panama PSNR / SSIM</th>
+                <th>IUI3 PSNR / SSIM</th>
+                <th>Jap. Gardens PSNR / SSIM</th>
+                <th>BC3D S1 PSNR / SSIM</th>
+                <th>BC3D S2 PSNR / SSIM</th>
+                <th>BC3D S3 PSNR / SSIM</th>
+                <th>BC3D S4 PSNR / SSIM</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>3DGS</td><td><span class="r3">31.17</span> / <span class="r3">0.936</span></td><td><span class="r2">28.50</span> / <span class="r2">0.846</span></td><td>21.38 / 0.719</td><td>22.72 / 0.852</td><td><span class="r1">20.69</span> / <span class="r2">0.768</span></td><td><span class="r1">20.81</span> / <span class="r2">0.786</span></td><td><span class="r1">19.67</span> / <span class="r1">0.652</span></td><td><span class="r2">20.21</span> / <span class="r2">0.715</span></td></tr>
+              <tr><td>UIR + 3DGS</td><td>20.24 / 0.828</td><td>24.33 / 0.808</td><td>18.26 / 0.644</td><td>20.34 / 0.815</td><td>19.66 / 0.757</td><td>19.27 / 0.768</td><td>18.68 / 0.636</td><td>19.53 / 0.705</td></tr>
+              <tr><td>SeaThru-NeRF</td><td>28.62 / 0.819</td><td>26.31 / 0.721</td><td><span class="r1">24.26</span> / <span class="r1">0.752</span></td><td>21.75 / 0.732</td><td>18.58 / 0.511</td><td>19.29 / 0.598</td><td>17.54 / 0.491</td><td>18.57 / 0.532</td></tr>
+              <tr><td>SeaSplat</td><td>30.41 / 0.928</td><td>27.95 / <span class="r3">0.843</span></td><td><span class="r3">23.32</span> / 0.713</td><td>22.86 / <span class="r3">0.861</span></td><td><span class="r3">20.53</span> / 0.755</td><td>20.50 / 0.762</td><td>19.18 / <span class="r3">0.639</span></td><td><span class="r3">20.15</span> / <span class="r3">0.711</span></td></tr>
+              <tr><td>UW-GS</td><td>30.50 / 0.933</td><td><span class="r3">28.21</span> / 0.840</td><td>23.19 / 0.737</td><td><span class="r3">23.09</span> / 0.860</td><td>20.47 / <span class="r3">0.761</span></td><td><span class="r3">20.70</span> / <span class="r3">0.785</span></td><td><span class="r3">19.48</span> / <span class="r3">0.639</span></td><td>20.02 / 0.708</td></tr>
+              <tr><td>WaterSplatting</td><td><span class="r2">31.28</span> / <span class="r1">0.949</span></td><td>28.20 / 0.826</td><td><span class="r2">23.46</span> / <span class="r3">0.739</span></td><td><span class="r1">24.61</span> / <span class="r1">0.888</span></td><td>20.26 / 0.732</td><td>20.37 / 0.738</td><td>19.08 / 0.579</td><td>19.98 / 0.692</td></tr>
+              <tr class="ours-row"><td>R-Splatting (Ours)</td><td><span class="r1">32.59</span> / <span class="r2">0.945</span></td><td><span class="r1">28.56</span> / <span class="r1">0.848</span></td><td>22.97 / 0.729</td><td><span class="r2">23.29</span> / <span class="r2">0.863</span></td><td><span class="r2">20.67</span> / <span class="r1">0.771</span></td><td><span class="r2">20.76</span> / <span class="r1">0.788</span></td><td><span class="r3">19.48</span> / <span class="r2">0.651</span></td><td><span class="r1">20.22</span> / <span class="r1">0.718</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rank-legend">
+        <span>Ranking across methods:</span>
+        <span class="r1">1st</span>
+        <span class="r2">2nd</span>
+        <span class="r3">3rd</span>
+        <span>(Click any figure below to inspect at full 2400px resolution.)</span>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <img class="fig-img" src="static/images/qualitative_rgb.jpg" alt="Qualitative RGB Comparisons on SeaThru-NeRF and BlueCoral3D" data-zoom>
+        <div class="caption"><strong>Qualitative RGB Comparisons on SeaThru-NeRF and BlueCoral3D.</strong> Left halves show raw-medium renders and right halves show restored renders; insets highlight distant reef structures, submerged DGK color charts, and fine coral detail under caustics.</div>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <img class="fig-img" src="static/images/qualitative_depth.jpg" alt="Qualitative 3D Depth Comparison" data-zoom>
+        <div class="caption"><strong>Qualitative 3D Depth Comparison against Depth Anything 3.</strong> Raw-view anchoring and PGSO eliminate open-water floating blobs and recover continuous sea-fan and coral silhouettes.</div>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <img class="fig-img" src="static/images/epi_consistency.jpg" alt="Epipolar Plane Image Multi-View Consistency" data-zoom>
+        <div class="caption"><strong>Epipolar Plane Images (EPIs) on BlueCoral3D Scene 1.</strong> Smooth parallel diagonal traces across both raw and restored modes confirm flicker-free multi-view synthesis under sweeping caustics.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- BlueCoral3D Dataset -->
+  <section id="dataset">
+    <div class="container">
+      <h2 class="sec-title">The BlueCoral3D Benchmark</h2>
+      <p class="sec-sub">A six-scene real-world underwater benchmark featuring $360^\circ$ coral orbits, non-stationary surface caustics, multi-range trajectories, and close-up reef color casts.</p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:1.08rem;color:var(--ocean-900);">Scenes 1&ndash;4 &middot; 360&deg; Dynamic-Caustic Orbits</h3>
+          <p style="margin:0;color:var(--ink-muted);font-size:0.92rem;">
+            Calibrated to a centered pinhole camera at $1888\times 1056$ resolution ($211$&ndash;$240$ training views and $5$&ndash;$7$ held-out test views per scene), spanning orbiting, top-down, upward, and multi-range trajectories with offline multi-UIR sets ($M=6$) and COLMAP SfM tracks.
+          </p>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:1.08rem;color:var(--ocean-900);">Scenes 5&ndash;6 &middot; Close-Up Color-Cast Trajectories</h3>
+          <p style="margin:0 0 14px;color:var(--ink-muted);font-size:0.92rem;">
+            Close-up reef inspection trajectories ($1040\times 685$ with $87/12$ train/test views on Scene 5; $1317\times 738$ with $68/10$ views on Scene 6) under strong chromatic casts, where R-Splatting cuts sparse depth error from $0.096 \to 0.058$ and $0.365 \to 0.111$ AbsRel.
+          </p>
+          <a class="btn btn-primary" href="https://huggingface.co/datasets/laputazz/R-Splatting-Datasets" target="_blank" rel="noopener" style="font-size:0.85rem;padding:8px 16px;">Download on Hugging Face &rarr;</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Citation -->
+  <section id="citation" class="alt-bg">
+    <div class="container">
+      <h2 class="sec-title">Citation</h2>
+      <p class="sec-sub">If you find <strong>R-Splatting</strong>, <strong>TRAC</strong>, or <strong>BlueCoral3D</strong> helpful in your research, please consider citing our paper:</p>
+
+      <div class="bib-wrap">
+        <button class="copy-btn" id="copyBibBtn">Copy BibTeX</button>
+<pre id="bibText" style="margin:0;">@article{huang2025rsplatting,
+  title   = {From Restoration to Reconstruction: Rethinking {3D} {Gaussian} Splatting for Underwater Scenes},
+  author  = {Huang, Guoxi and Wang, Haoran and Gao, Ge and Qi, Zipeng and Lu, Wenjun and Bull, David R. and Anantrasirichai, Nantheera},
+  journal = {arXiv preprint arXiv:2509.17789},
+  year    = {2025}
+}</pre>
+      </div>
+
+      <p style="font-size:0.86rem;color:var(--ink-muted);margin-top:20px;">
+        <strong>Acknowledgements:</strong> This work was supported by the UKRI MyWorld Strength in Places Program (SIPF00006/1) and the EPSRC ECR International Collaboration Grants (EP/Y002490/1). R-Splatting builds upon <a href="https://github.com/graphdeco-inria/gaussian-splatting" target="_blank" rel="noopener">3D Gaussian Splatting</a> and <a href="https://github.com/fastgs/FastGS" target="_blank" rel="noopener">FastGS</a>.
+      </p>
+    </div>
+  </section>
+
+  <footer>
+    <div class="container">
+      &copy; 2025&ndash;2026 R-Splatting Authors &middot;
+      <a href="https://github.com/edhuang1/R-Splatting" style="color:var(--ocean-700);text-decoration:none;">GitHub Repository</a> &middot;
+      <a href="https://arxiv.org/abs/2509.17789" style="color:var(--ocean-700);text-decoration:none;">arXiv:2509.17789</a>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox">
+    <img id="lightboxImg" src="" alt="Enlarged figure">
+  </div>
+
+  <script>
+    // 1. Before / After Interactive Slider
+    (function() {
+      const stage = document.getElementById('baStage');
+      const beforeWrap = document.getElementById('baBeforeWrap');
+      const handle = document.getElementById('baHandle');
+      const imgBefore = document.getElementById('baBefore');
+      const imgAfter = document.getElementById('baAfter');
+      const rightBadge = document.getElementById('baRightBadge');
+
+      let currentScene = 'curacao';
+      let rightMode = 'restored';
+      let dragging = false;
+
+      const aspectMap = {
+        curacao: '1280 / 848',
+        panama: '1280 / 852',
+        jg: '1280 / 849',
+        scene1: '1280 / 716',
+        scene4: '1280 / 716'
+      };
+
+      function setPos(pct) {
+        const clamped = Math.max(2, Math.min(98, pct));
+        beforeWrap.style.clipPath = `inset(0 ${100 - clamped}% 0 0)`;
+        handle.style.left = clamped + '%';
+      }
+
+      function updateImages() {
+        stage.style.aspectRatio = aspectMap[currentScene] || '16 / 10';
+        imgBefore.src = `static/images/slider/${currentScene}_raw.jpg`;
+        imgAfter.src = `static/images/slider/${currentScene}_${rightMode}.jpg`;
+        rightBadge.textContent = rightMode === 'restored'
+          ? 'R-Splatting (Restored 3D, 218 FPS)'
+          : 'R-Splatting (3D Expected Depth)';
+      }
+
+      function onMove(clientX) {
+        const rect = stage.getBoundingClientRect();
+        setPos(((clientX - rect.left) / rect.width) * 100);
+      }
+
+      stage.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        stage.setPointerCapture(e.pointerId);
+        onMove(e.clientX);
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (dragging) onMove(e.clientX);
+      });
+      stage.addEventListener('pointerup', () => { dragging = false; });
+      stage.addEventListener('pointercancel', () => { dragging = false; });
+
+      document.querySelectorAll('[data-scene]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-scene]').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          currentScene = btn.getAttribute('data-scene');
+          updateImages();
+        });
+      });
+
+      document.querySelectorAll('[data-RightMode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-RightMode]').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          rightMode = btn.getAttribute('data-RightMode');
+          updateImages();
+        });
+      });
+    })();
+
+    // 2. Zero-Shot 3D Medium Appearance Switcher
+    (function() {
+      const names = {
+        '1': 'V1 Clear Dehazed',
+        '2': 'V2 Turbid Scattering',
+        '3': 'V3 Deep Pelagic',
+        '4': 'V4 Sunlit Shallow',
+        '5': 'V5 Coastal Emerald'
+      };
+      const v1 = document.getElementById('styleView1');
+      const v2 = document.getElementById('styleView2');
+      const t1 = document.getElementById('styleTag1');
+      const t2 = document.getElementById('styleTag2');
+
+      document.querySelectorAll('.ref-card').forEach(card => {
+        card.addEventListener('click', () => {
+          document.querySelectorAll('.ref-card').forEach(c => c.classList.remove('active'));
+          card.classList.add('active');
+          const id = card.getAttribute('data-style');
+          v1.src = `static/images/styles/view1_v${id}.jpg`;
+          v2.src = `static/images/styles/view2_v${id}.jpg`;
+          t1.textContent = `Camera View 1 — ${names[id]}`;
+          t2.textContent = `Camera View 2 — ${names[id]}`;
+        });
+      });
+    })();
+
+    // 3. Beer-Lambert Decomposition Explorer
+    (function() {
+      let scene = 'jg';
+      let comp = 'I0';
+      const img = document.getElementById('decompImg');
+      const cap = document.getElementById('decompCaption');
+      const desc = {
+        I0: '<strong>Raw Hazy Render (I⁰):</strong> Full radiative-transfer rendering in the observed water medium, reproducing depth-dependent blue-green veiling and red-channel attenuation.',
+        J0: '<strong>Medium-Stripped Intrinsic Radiance (J⁰):</strong> Analytic range attenuation and backscatter veil removed at fixed 3D geometry.',
+        Td: '<strong>Direct 3D Transmission (T_d):</strong> Stays nearly neutral on close foreground structures and shifts toward cyan on distant reef geometry.',
+        B: '<strong>Volumetric Backscatter Veil (B):</strong> Smoothly accumulates along 3D viewing distance with directional far-water dome conditioning.',
+        Jm: '<strong>Multi-UIR Restored Intrinsic Radiance (J^{m*}):</strong> Warm coral chromaticity and distant structural contrast recovered on the shared 3D geometry.'
+      };
+
+      function refresh() {
+        img.src = `static/images/decomp/${scene}_${comp}.jpg`;
+        cap.innerHTML = desc[comp];
+      }
+
+      document.querySelectorAll('[data-decomp-scene]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-decomp-scene]').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          scene = btn.getAttribute('data-decomp-scene');
+          refresh();
+        });
+      });
+
+      document.querySelectorAll('[data-comp]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-comp]').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          comp = btn.getAttribute('data-comp');
+          refresh();
+        });
+      });
+    })();
+
+    // 4. Benchmark Tabs
+    document.querySelectorAll('#benchTabs [data-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#benchTabs [data-tab]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.getAttribute('data-tab');
+        document.querySelectorAll('.bench-pane').forEach(p => {
+          p.style.display = (p.id === target) ? 'block' : 'none';
+        });
+      });
+    });
+
+    // 5. Copy BibTeX
+    document.getElementById('copyBibBtn').addEventListener('click', function() {
+      const txt = document.getElementById('bibText').innerText;
+      navigator.clipboard.writeText(txt).then(() => {
+        this.textContent = 'Copied!';
+        setTimeout(() => { this.textContent = 'Copy BibTeX'; }, 1800);
+      });
+    });
+
+    // 6. Figure Lightbox
+    (function() {
+      const lb = document.getElementById('lightbox');
+      const lbImg = document.getElementById('lightboxImg');
+      document.querySelectorAll('[data-zoom]').forEach(img => {
+        img.addEventListener('click', () => {
+          lbImg.src = img.src;
+          lb.classList.add('open');
+        });
+      });
+      lb.addEventListener('click', () => lb.classList.remove('open'));
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') lb.classList.remove('open');
+      });
+    })();
+  </script>
+</body>
+</html>

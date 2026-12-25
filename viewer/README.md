@@ -26,7 +26,7 @@ python -m http.server 8792
 # Open http://127.0.0.1:8792/viewer/
 ```
 
-- If `viewer/scenes/manifest.json` is not present locally (the default on a fresh `git clone` of `main`), the 8 benchmark scenes automatically stream over HTTPS from `https://edhuang1.github.io/R-Splatting/viewer/scenes/`.
+- Benchmark scenes stream automatically over HTTPS from **[huggingface.co/laputazz/R-Splatting](https://huggingface.co/laputazz/R-Splatting)**. To load a local manifest instead, open `http://127.0.0.1:8792/viewer/?manifest=scenes/manifest.json`.
 - When completely offline, the viewer opens directly into a built-in procedural 3D coral reef preview and remains ready for local file drag-and-drop.
 
 ## Exporting Your Own Trained R-Splatting Checkpoint

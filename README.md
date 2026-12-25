@@ -22,6 +22,7 @@
   <a href="https://edhuang1.github.io/R-Splatting/viewer/"><img src="https://img.shields.io/badge/Interactive%203D%20Studio-WebGL2-0f766e?logo=webgl&logoColor=white" alt="Interactive 3D WebGL2 Studio"></a>
   <a href="https://arxiv.org/abs/2509.17789"><img src="https://img.shields.io/badge/arXiv-2509.17789-b31b1b?logo=arxiv&logoColor=white" alt="arXiv:2509.17789"></a>
   <a href="https://huggingface.co/datasets/laputazz/R-Splatting-Datasets"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20HuggingFace-BlueCoral3D%20%26%20Splits-e8792e" alt="BlueCoral3D & SeaThru-NeRF Splits"></a>
+  <a href="https://huggingface.co/laputazz/R-Splatting"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20HuggingFace-3D%20Checkpoints-f59e0b" alt="3D Checkpoints on Hugging Face"></a>
   <img src="https://img.shields.io/badge/Rendering-218%20FPS%20(RTX%204090)-5aa02c" alt="218 FPS Real-Time Rendering">
   <img src="https://img.shields.io/badge/Training-0.21%20GPU%20h-6f42c1" alt="0.21 GPU h Training">
 </p>
@@ -106,8 +107,8 @@ Offline UIR models generate $M$ restored sets combined with raw underwater views
 
 `viewer/` is a **zero-dependency, zero-build-step** WebGL2 3D Gaussian Splatting studio (no `npm install` or bundler required):
 
-1. **Try Online (Instant, Zero Install)**: Open **[edhuang1.github.io/R-Splatting/viewer](https://edhuang1.github.io/R-Splatting/viewer/)** in any WebGL2 browser to orbit across 8 preloaded **SeaThru-NeRF** and **BlueCoral3D 360°** scenes.
-2. **Run Locally from `main`**: Any static HTTP server runs `viewer/` directly (when `viewer/scenes/` is absent locally, the 8 benchmark scenes automatically stream from GitHub Pages; offline, a procedural coral reef loads instead):
+1. **Try Online (Instant, Zero Install)**: Open **[edhuang1.github.io/R-Splatting/viewer](https://edhuang1.github.io/R-Splatting/viewer/)** in any WebGL2 browser to orbit across 8 preloaded **SeaThru-NeRF** and **BlueCoral3D 360°** checkpoints hosted on **[Hugging Face (`laputazz/R-Splatting`)](https://huggingface.co/laputazz/R-Splatting)**.
+2. **Run Locally**: Any static HTTP server runs `viewer/` directly (benchmark scenes stream automatically from Hugging Face; offline, a procedural coral reef loads instead):
    ```bash
    python -m http.server 8792
    # Open http://127.0.0.1:8792/viewer/

@@ -1,7 +1,7 @@
 // Off-thread PGSO reliability culling, conservative frustum culling and a 65536-bucket float32-bit
 // back-to-front depth sort.
 
-import { NEAR_Z } from './rsplat-math.js?v=3';
+import { NEAR_Z } from './rsplat-math.js?v=4';
 
 const BUCKETS = 65536;
 const counts = new Uint32Array(BUCKETS);

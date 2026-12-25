@@ -13,15 +13,17 @@ import {
 import { RENDER_MODES, Renderer, Segments } from './renderer.js';
 import { PIXEL_VARIANCE, ellipsoidRings, projectGaussian } from './rsplat-math.js';
 
+const HF_HUB_BASE = 'https://huggingface.co/laputazz/R-Splatting/resolve/main/';
+
 const DEFAULT_PRESETS = [
-  { id: 'curacao', group: 'SeaThru-NeRF', title: 'Curaçao', url: 'scenes/curacao.npz', metaUrl: 'scenes/curacao_meta.json', note: '204 FPS' },
-  { id: 'panama', group: 'SeaThru-NeRF', title: 'Panama', url: 'scenes/panama.npz', metaUrl: 'scenes/panama_meta.json', note: '214 FPS' },
-  { id: 'iui3_redsea', group: 'SeaThru-NeRF', title: 'IUI3 Red Sea', url: 'scenes/iui3_redsea.npz', metaUrl: 'scenes/iui3_redsea_meta.json', note: '211 FPS' },
-  { id: 'japanese_gardens', group: 'SeaThru-NeRF', title: 'Japanese Gardens', url: 'scenes/japanese_gardens.npz', metaUrl: 'scenes/japanese_gardens_meta.json', note: '243 FPS' },
-  { id: 'bluecoral_s1', group: 'BlueCoral3D 360°', title: 'Scene 1 · Coral Reef', url: 'scenes/bluecoral_s1.npz', metaUrl: 'scenes/bluecoral_s1_meta.json', note: '360°' },
-  { id: 'bluecoral_s2', group: 'BlueCoral3D 360°', title: 'Scene 2 · Reef Arch', url: 'scenes/bluecoral_s2.npz', metaUrl: 'scenes/bluecoral_s2_meta.json', note: '360°' },
-  { id: 'bluecoral_s3', group: 'BlueCoral3D 360°', title: 'Scene 3 · Outcrop', url: 'scenes/bluecoral_s3.npz', metaUrl: 'scenes/bluecoral_s3_meta.json', note: '360°' },
-  { id: 'bluecoral_s4', group: 'BlueCoral3D 360°', title: 'Scene 4 · Deep Reef', url: 'scenes/bluecoral_s4.npz', metaUrl: 'scenes/bluecoral_s4_meta.json', note: '360°' },
+  { id: 'curacao', group: 'SeaThru-NeRF', title: 'Curaçao', url: `${HF_HUB_BASE}scenes/curacao.npz`, metaUrl: `${HF_HUB_BASE}scenes/curacao_meta.json`, cachedFps: 203.9 },
+  { id: 'panama', group: 'SeaThru-NeRF', title: 'Panama', url: `${HF_HUB_BASE}scenes/panama.npz`, metaUrl: `${HF_HUB_BASE}scenes/panama_meta.json`, cachedFps: 205.1 },
+  { id: 'iui3_redsea', group: 'SeaThru-NeRF', title: 'IUI3 Red Sea', url: `${HF_HUB_BASE}scenes/iui3_redsea.npz`, metaUrl: `${HF_HUB_BASE}scenes/iui3_redsea_meta.json`, cachedFps: 231.0 },
+  { id: 'japanese_gardens', group: 'SeaThru-NeRF', title: 'Japanese Gardens', url: `${HF_HUB_BASE}scenes/japanese_gardens.npz`, metaUrl: `${HF_HUB_BASE}scenes/japanese_gardens_meta.json`, cachedFps: 232.0 },
+  { id: 'bluecoral_s1', group: 'BlueCoral3D 360°', title: 'BlueCoral3D · Scene 1', url: `${HF_HUB_BASE}scenes/bluecoral_s1.npz`, metaUrl: `${HF_HUB_BASE}scenes/bluecoral_s1_meta.json`, cachedFps: 189.4 },
+  { id: 'bluecoral_s2', group: 'BlueCoral3D 360°', title: 'BlueCoral3D · Scene 2', url: `${HF_HUB_BASE}scenes/bluecoral_s2.npz`, metaUrl: `${HF_HUB_BASE}scenes/bluecoral_s2_meta.json`, cachedFps: 228.0 },
+  { id: 'bluecoral_s3', group: 'BlueCoral3D 360°', title: 'BlueCoral3D · Scene 3', url: `${HF_HUB_BASE}scenes/bluecoral_s3.npz`, metaUrl: `${HF_HUB_BASE}scenes/bluecoral_s3_meta.json`, cachedFps: 152.0 },
+  { id: 'bluecoral_s4', group: 'BlueCoral3D 360°', title: 'BlueCoral3D · Scene 4', url: `${HF_HUB_BASE}scenes/bluecoral_s4.npz`, metaUrl: `${HF_HUB_BASE}scenes/bluecoral_s4_meta.json`, cachedFps: 162.0 },
 ];
 
 const DISPLAY_DEFAULTS = { scale: 1, opacityGain: 1, opacityMin: 0, omegaMin: 0 };
@@ -118,11 +120,10 @@ function toast(msg, isError = false) {
 
 // ---------------------------------------------------------------- off-thread depth sort
 
-const REMOTE_VIEWER_BASE = 'https://edhuang1.github.io/R-Splatting/viewer/';
-const ASSET_VER = '?v=3';
+const ASSET_VER = '?v=4';
 const withVer = (u) => (!u || u.includes('?') ? u : `${u}${ASSET_VER}`);
 
-worker = new Worker(new URL('./sort-worker.js?v=3', import.meta.url), { type: 'module' });
+worker = new Worker(new URL('./sort-worker.js?v=4', import.meta.url), { type: 'module' });
 worker.addEventListener('message', ({ data }) => {
   state.sorting = false;
   if (data.epoch !== state.epoch) {
@@ -1257,42 +1258,28 @@ async function init() {
     $('studio').classList.add('no-right');
     $('toggle-right').setAttribute('aria-pressed', 'false');
   }
-  let loadedManifest = false;
+  const params = new URLSearchParams(window.location.search);
+  const customManifest = params.get('manifest');
+  const manifestUrl = customManifest || `${HF_HUB_BASE}scenes/manifest.json`;
+  const baseDir = customManifest ? customManifest.replace(/[^/]*$/, '') : HF_HUB_BASE;
   try {
-    const res = await fetch(withVer('scenes/manifest.json'));
+    const res = await fetch(withVer(manifestUrl));
     if (res.ok) {
       const manifest = await res.json();
       if (Array.isArray(manifest) && manifest.length) {
-        state.presets = manifest;
-        loadedManifest = true;
+        state.presets = manifest.map((p) => ({
+          ...p,
+          url: p.url?.startsWith('http') ? p.url : `${baseDir}${p.url}`,
+          metaUrl: p.metaUrl?.startsWith('http') ? p.metaUrl : (p.metaUrl ? `${baseDir}${p.metaUrl}` : null),
+        }));
       }
     }
   } catch {
-    // Local ./scenes/ not present
-  }
-  // Fresh git clone of `main` has no local ./scenes/*.npz: stream presets from GitHub Pages (CORS: *)
-  if (!loadedManifest) {
-    try {
-      const res = await fetch(withVer(`${REMOTE_VIEWER_BASE}scenes/manifest.json`));
-      if (res.ok) {
-        const manifest = await res.json();
-        if (Array.isArray(manifest) && manifest.length) {
-          state.presets = manifest.map((p) => ({
-            ...p,
-            url: p.url?.startsWith('http') ? p.url : `${REMOTE_VIEWER_BASE}${p.url}`,
-            metaUrl: p.metaUrl?.startsWith('http') ? p.metaUrl : (p.metaUrl ? `${REMOTE_VIEWER_BASE}${p.metaUrl}` : null),
-          }));
-          loadedManifest = true;
-        }
-      }
-    } catch {
-      // Offline standalone mode: fall back cleanly to procedural coral demo without 404 toast
-      state.presets = [];
-    }
+    // Offline mode: avoid failing remote fetch on startup and show procedural coral demo
+    if (!customManifest) state.presets = [];
   }
   buildPresetList();
 
-  const params = new URLSearchParams(window.location.search);
   const requested = params.get('scene');
   if (params.get('compare') === '1') {
     state.compare = true;
