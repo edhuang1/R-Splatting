@@ -118,6 +118,7 @@ function toast(msg, isError = false) {
 
 // ---------------------------------------------------------------- off-thread depth sort
 
+const REMOTE_VIEWER_BASE = 'https://edhuang1.github.io/R-Splatting/viewer/';
 const ASSET_VER = '?v=3';
 const withVer = (u) => (!u || u.includes('?') ? u : `${u}${ASSET_VER}`);
 
@@ -1256,14 +1257,38 @@ async function init() {
     $('studio').classList.add('no-right');
     $('toggle-right').setAttribute('aria-pressed', 'false');
   }
+  let loadedManifest = false;
   try {
     const res = await fetch(withVer('scenes/manifest.json'));
     if (res.ok) {
       const manifest = await res.json();
-      if (Array.isArray(manifest) && manifest.length) state.presets = manifest;
+      if (Array.isArray(manifest) && manifest.length) {
+        state.presets = manifest;
+        loadedManifest = true;
+      }
     }
   } catch {
-    // Offline standalone mode: keep DEFAULT_PRESETS and fall back cleanly to procedural coral demo
+    // Local ./scenes/ not present
+  }
+  // Fresh git clone of `main` has no local ./scenes/*.npz: stream presets from GitHub Pages (CORS: *)
+  if (!loadedManifest) {
+    try {
+      const res = await fetch(withVer(`${REMOTE_VIEWER_BASE}scenes/manifest.json`));
+      if (res.ok) {
+        const manifest = await res.json();
+        if (Array.isArray(manifest) && manifest.length) {
+          state.presets = manifest.map((p) => ({
+            ...p,
+            url: p.url?.startsWith('http') ? p.url : `${REMOTE_VIEWER_BASE}${p.url}`,
+            metaUrl: p.metaUrl?.startsWith('http') ? p.metaUrl : (p.metaUrl ? `${REMOTE_VIEWER_BASE}${p.metaUrl}` : null),
+          }));
+          loadedManifest = true;
+        }
+      }
+    } catch {
+      // Offline standalone mode: fall back cleanly to procedural coral demo without 404 toast
+      state.presets = [];
+    }
   }
   buildPresetList();
 

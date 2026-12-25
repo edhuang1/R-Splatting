@@ -104,21 +104,27 @@ Offline UIR models generate $M$ restored sets combined with raw underwater views
 
 ## Interactive WebGL2 3D Studio (`viewer/`)
 
-Explore 8 trained **SeaThru-NeRF** and **BlueCoral3D 360°** checkpoints directly in your browser (zero install, pure WebGL2) at **[edhuang1.github.io/R-Splatting/viewer](https://edhuang1.github.io/R-Splatting/viewer/)**:
+`viewer/` is a **zero-dependency, zero-build-step** WebGL2 3D Gaussian Splatting studio (no `npm install` or bundler required):
 
-- **Live Cached VSNF Medium Switching (`M` key)**: Toggle instantaneously between **Auto-Selected Restored ($m^*$)**, **Raw Underwater ($m=0$)**, **Alternative UIR Priors**, and **Zero-Shot External Optical References**, or slide a continuous `0% → 100%` restoration blend in 3D.
-- **3D Split-Screen Compare Wipe (`V` key)** & **7 Diagnostic Modes (`1`–`7` keys)**: Compare `Raw Underwater` vs `Restored` side-by-side while orbiting in 3D, or inspect `Intrinsic J^m`, `Transmission T_d`, `Backscatter Veil`, `PGSO Reliability ω`, `2σ Ellipsoids`, and `3D Depth`.
-- **Export & Open Local Checkpoints**: Drag-and-drop any `point_cloud.ply` / `.splat` / `cameras.json`, or export a multi-appearance `.npz` package from your own trained checkpoint:
+1. **Try Online (Instant, Zero Install)**: Open **[edhuang1.github.io/R-Splatting/viewer](https://edhuang1.github.io/R-Splatting/viewer/)** in any WebGL2 browser to orbit across 8 preloaded **SeaThru-NeRF** and **BlueCoral3D 360°** scenes.
+2. **Run Locally from `main`**: Any static HTTP server runs `viewer/` directly (when `viewer/scenes/` is absent locally, the 8 benchmark scenes automatically stream from GitHub Pages; offline, a procedural coral reef loads instead):
+   ```bash
+   python -m http.server 8792
+   # Open http://127.0.0.1:8792/viewer/
+   ```
+   Click **Open** (or drag-and-drop onto the viewport) to inspect any local `point_cloud.ply` (including PGSO `opacity_eta`), exported `.npz` + `*_meta.json`, `.splat`, `cameras.json`, or a checkpoint folder.
+3. **Export Your Own Trained R-Splatting Checkpoint (with All Cached VSNF Mediums)**:
+   ```bash
+   python scripts/export_web_scene.py \
+     --model-path outputs/Curasao/rsplat \
+     --source-path data/Curasao \
+     --output viewer/scenes/my_curacao.npz
+   # Drag viewer/scenes/my_curacao.npz + my_curacao_meta.json into the viewer (or click Open)
+   ```
 
-```bash
-python scripts/export_web_scene.py \
-  --model-path outputs/Curasao/rsplat \
-  --source-path data/Curasao \
-  --output viewer/scenes/curacao.npz
-
-python -m http.server 8792
-# Open http://127.0.0.1:8792/viewer/
-```
+Key Studio Controls:
+- **Live Cached VSNF Medium Switching (`M` key)**: Toggle instantaneously between **Auto-Selected Restored ($m^*$)**, **Raw Underwater ($m=0$)**, **Alternative UIR Priors**, and **Zero-Shot External Optical References**, or slide a continuous `0% → 100%` restoration blend & 3D Beer–Lambert $\gamma_d, \gamma_b$ multipliers.
+- **3D Split-Screen Compare Wipe (`V` key)** & **7 Render Modes (`1`–`7` keys)**: Compare `Raw Underwater` vs `Restored` side-by-side while orbiting in 3D, or inspect `Full`, `Intrinsic`, `Transmittance`, `Backscatter`, `PGSO ω`, `Ellipsoids`, and `Depth` (`Alt+click` any Gaussian to inspect its 2σ 3D ellipsoid and per-band SH/VSNF stats).
 
 ---
 
