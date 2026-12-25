@@ -3,7 +3,7 @@
 // inspection, off-thread depth sorting, 3D camera tour, and PNG / WebM export.
 
 import {
-  CameraController, CameraPath, frameScene, recordWebm, rigPose, savePng,
+  CameraController, CameraPath, frameScene, recordWebm, rigPose, savePng, tourOrder,
 } from './camera.js';
 import { AxisGizmo } from './gizmo.js';
 import { showGaussian, updateMediumTelemetry } from './inspector.js';
@@ -11,7 +11,7 @@ import {
   createDemoCoralScene, fetchBytes, loadPly, loadRsplatNpz, loadSplat, parseCamerasJson,
 } from './loaders.js';
 import { RENDER_MODES, Renderer, Segments } from './renderer.js';
-import { ellipsoidRings, projectGaussian } from './rsplat-math.js';
+import { PIXEL_VARIANCE, ellipsoidRings, projectGaussian } from './rsplat-math.js';
 
 const DEFAULT_PRESETS = [
   { id: 'curacao', group: 'SeaThru-NeRF', title: 'Curaçao', url: 'scenes/curacao.npz', metaUrl: 'scenes/curacao_meta.json', note: '204 FPS' },
@@ -26,8 +26,12 @@ const DEFAULT_PRESETS = [
 
 const DISPLAY_DEFAULTS = { scale: 1, opacityGain: 1, opacityMin: 0, omegaMin: 0 };
 const MEDIUM_DEFAULTS = { blend: 1, gammaD: 1, gammaB: 1 };
+const TOUR_SECONDS = 14; // one tour pass at 1x (a full 360° turn in orbit mode, so WebM captures loop)
+const CULL_MARGIN = 0.2; // rad of frustum slack so in-flight sorts never expose missing splats at the edges
+const MAX_TOUR_KEYS = 24;
 
 const $ = (id) => document.getElementById(id);
+const distance3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const integer = (n) => n.toLocaleString('en-US');
 const megabytes = (bytes) => `${(bytes / 2 ** 20).toFixed(1)} MB`;
 const hexToRgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255);
@@ -52,6 +56,7 @@ const state = {
   activeCamera: -1,
   framing: null,
   forcedUp: null,
+  trainFocal: 0, // training-resolution fy, anchors the EWA dilation on HiDPI canvases
 
   mode: 'full',
   modeIndex: 0,
@@ -84,14 +89,14 @@ const state = {
   sorting: false,
   sortDirty: false,
   recycled: null,
-  lastSortEye: [NaN, NaN, NaN],
-  lastSortFwd: [NaN, NaN, NaN],
-  lastSortOmega: -1,
+  epoch: 0, // bumped per installed scene; sort results from older scenes are discarded
+  lastSort: null,
 };
 
 let rafPending = false;
-let lastFrameNow = performance.now();
-let fpsEma = 0;
+let lastFrameNow = 0;
+let animating = false; // previous frame scheduled a successor (continuous animation)
+const fpsWindow = { frames: 0, ms: 0 };
 let activeAbort = null;
 let toastTimer = null;
 
@@ -113,29 +118,48 @@ function toast(msg, isError = false) {
 
 // ---------------------------------------------------------------- off-thread depth sort
 
-worker = new Worker(new URL('./sort-worker.js', import.meta.url), { type: 'module' });
+const ASSET_VER = '?v=3';
+const withVer = (u) => (!u || u.includes('?') ? u : `${u}${ASSET_VER}`);
+
+worker = new Worker(new URL('./sort-worker.js?v=3', import.meta.url), { type: 'module' });
 worker.addEventListener('message', ({ data }) => {
   state.sorting = false;
-  if (state.order) state.recycled = state.order;
-  state.order = data.order;
-  state.alive = data.alive;
-  state.sortMs = data.ms;
-  state.display.depthRange = [Math.max(0.05, data.near), Math.max(data.near * 1.05, data.far)];
-  renderer.setOrder(data.order, data.drawn);
-  $('hud-alive').textContent = integer(data.drawn);
-  $('hud-sort').textContent = `${data.ms.toFixed(1)} ms`;
+  if (data.epoch !== state.epoch) {
+    state.recycled = data.order; // stale result for a replaced scene: keep only its buffer
+  } else {
+    if (state.order) state.recycled = state.order;
+    state.order = data.order;
+    state.alive = data.alive;
+    state.sortMs = data.ms;
+    state.display.depthRange = [Math.max(0.05, data.near), Math.max(data.near * 1.05, data.far)];
+    renderer.setOrder(data.order, data.drawn);
+    $('hud-alive').textContent = integer(data.drawn);
+    $('hud-sort').textContent = `${data.ms.toFixed(1)} ms`;
+  }
   if (state.sortDirty) requestSort(true);
   wake();
+});
+worker.addEventListener('error', (event) => {
+  state.sorting = false; // never leave sorting wedged on a worker exception
+  toast(`Depth sort failed: ${event.message}`, true);
 });
 
 function requestSort(force = false) {
   if (!state.model) return;
-  const { eye } = camera.pose, fwd = camera.forward;
-  const moved = Math.hypot(
-    eye[0] - state.lastSortEye[0], eye[1] - state.lastSortEye[1], eye[2] - state.lastSortEye[2],
-  ) > camera.sceneRadius * 0.004 || Math.hypot(
-    fwd[0] - state.lastSortFwd[0], fwd[1] - state.lastSortFwd[1], fwd[2] - state.lastSortFwd[2],
-  ) > 0.008 || Math.abs(state.display.omegaMin - state.lastSortOmega) > 1e-4;
+  const { width, height } = renderer.canvas;
+  const { eye } = camera.pose, { focal } = camera.view(width, height), R = camera.rotation;
+  const right = [R[0], R[3], R[6]], down = [R[1], R[4], R[7]], forward = [R[2], R[5], R[8]];
+  const widen = (half, f) => Math.tan(Math.min(1.45, Math.atan(half / f) + CULL_MARGIN));
+  const next = {
+    eye: [...eye], right, down, forward,
+    tanX: widen(width / 2, focal[0]), tanY: widen(height / 2, focal[1]),
+    radiusScale: state.display.scale, omegaMin: state.display.omegaMin,
+  };
+  const last = state.lastSort;
+  const moved = !last || distance3(next.eye, last.eye) > camera.sceneRadius * 0.004
+    || distance3(forward, last.forward) > 0.008 || distance3(right, last.right) > 0.008
+    || Math.abs(next.tanX / last.tanX - 1) > 0.01 || Math.abs(next.tanY / last.tanY - 1) > 0.01
+    || next.radiusScale !== last.radiusScale || Math.abs(next.omegaMin - last.omegaMin) > 1e-4;
 
   if (!force && !moved) return;
   if (state.sorting) {
@@ -144,11 +168,9 @@ function requestSort(force = false) {
   }
   state.sorting = true;
   state.sortDirty = false;
-  state.lastSortEye = [...eye];
-  state.lastSortFwd = [...fwd];
-  state.lastSortOmega = state.display.omegaMin;
+  state.lastSort = next;
   const transfer = state.recycled ? [state.recycled.buffer] : [];
-  worker.postMessage({ eye, forward: fwd, omegaMin: state.display.omegaMin, recycled: state.recycled }, transfer);
+  worker.postMessage({ ...next, epoch: state.epoch, recycled: state.recycled }, transfer);
   state.recycled = null;
 }
 
@@ -178,10 +200,19 @@ camera = new CameraController($('canvas'), {
 
 gizmo = new AxisGizmo($('gizmo'), (axis) => camera.viewFrom(axis));
 
+/** Camera view plus the EWA dilation: 0.3 px^2 in *training* pixels, so HiDPI canvases keep the trained look. */
+function currentView(width, height) {
+  const view = camera.view(width, height);
+  const k = state.trainFocal > 0 ? view.focal[1] / state.trainFocal : 1;
+  view.dilation = PIXEL_VARIANCE * Math.max(1, k * k);
+  return view;
+}
+
 function findGaussianNear(cssX, cssY, maxRadiusCss = 22) {
   if (!state.model || !state.order) return -1;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const view = camera.view(renderer.canvas.width, renderer.canvas.height);
+  const { canvas } = renderer;
+  const dpr = canvas.width / Math.max(1, canvas.clientWidth);
+  const view = currentView(canvas.width, canvas.height);
   const px = cssX * dpr, py = cssY * dpr, maxR2 = (maxRadiusCss * dpr) ** 2;
   let best = -1, bestScore = Infinity;
   // Traverse front-to-back (end of back-to-front `order` is closest to camera)
@@ -442,16 +473,37 @@ function buildCameraList() {
     host.append(btn);
   });
   syncCameraButtons();
+}
 
-  // Build automatic smooth spline through held-out test views (or sampled rig views)
+/** Smooth "Fly Test Views" spline through held-out test views (or all rig views), ordered around the rig. */
+function buildRigPath() {
   state.rigPath = new CameraPath();
-  const tourCams = cams.filter((c) => c.test);
-  const chosen = tourCams.length >= 3 ? tourCams : cams.filter((_, i) => i % Math.max(1, Math.floor(cams.length / 10)) === 0);
-  if (chosen.length >= 2) {
-    chosen.forEach((c, k) => {
-      state.rigPath.add(k / (chosen.length - 1), rigPose(c, state.framing.center));
-    });
-  }
+  const cams = state.cameras, center = state.framing?.center;
+  if (cams.length < 2 || !center) return;
+  const tests = cams.filter((c) => c.test);
+  const { cameras: ordered, closed } = tourOrder(tests.length >= 3 ? tests : cams, center, state.framing.up, tests[0] || cams[0]);
+  const step = Math.ceil(ordered.length / MAX_TOUR_KEYS);
+  const poses = ordered.filter((_, i) => i % step === 0).map((c) => rigPose(c, center));
+  if (poses.length < 2) return;
+  // Chord-length timing keeps the fly-through speed roughly constant between unevenly spaced views
+  const hops = poses.map((p, i) => (i ? distance3(p.eye, poses[i - 1].eye) : 0));
+  const total = hops.reduce((a, b) => a + b, 0) + (closed ? distance3(poses[0].eye, poses.at(-1).eye) : 0);
+  let travelled = 0;
+  poses.forEach((pose, i) => {
+    travelled += hops[i];
+    state.rigPath.add(total > 0 ? travelled / total : i / poses.length, pose);
+  });
+  state.rigPath.closed = closed && state.rigPath.keys.length >= 3;
+}
+
+/** Re-frames the current model for the current cameras / forced up axis. */
+function applyFraming() {
+  state.framing = frameScene(state.model, state.cameras, state.forcedUp);
+  camera.up = state.framing.up;
+  camera.sceneRadius = state.framing.radius;
+  const focals = state.cameras.map((c) => c.fy).filter((f) => f > 0).sort((a, b) => a - b);
+  state.trainFocal = focals.length ? focals[focals.length >> 1] : 0;
+  buildRigPath();
 }
 
 function syncCameraButtons() {
@@ -483,7 +535,8 @@ function installScene(model, { title, cameras = [], presetId = null } = {}) {
   state.activeCamera = -1;
   state.order = null;
   state.recycled = null;
-  state.lastSortEye = [NaN, NaN, NaN];
+  state.lastSort = null;
+  state.epoch++;
 
   const rawIdx = model.modes.findIndex((m) => m.kind === 'raw');
   state.rawModeIndex = rawIdx >= 0 ? rawIdx : 0;
@@ -505,12 +558,15 @@ function installScene(model, { title, cameras = [], presetId = null } = {}) {
   metaParts.push(megabytes(model.bytes));
   $('scene-meta').textContent = metaParts.join(' · ');
 
-  state.framing = frameScene(model, cameras, state.forcedUp);
-  camera.up = state.framing.up;
-  camera.sceneRadius = state.framing.radius;
+  applyFraming();
   camera.snapTo(state.framing.home);
 
-  worker.postMessage({ model: { xyz: model.xyz, omega: model.omega } });
+  // 3-sigma bounding radius per splat for the worker's conservative frustum culling
+  const radius = new Float32Array(model.count);
+  for (let i = 0; i < model.count; i++) {
+    radius[i] = 3 * Math.max(model.scale[i * 3], model.scale[i * 3 + 1], model.scale[i * 3 + 2]);
+  }
+  worker.postMessage({ model: { xyz: model.xyz, omega: model.omega, radius } }, [radius.buffer]);
   selectGaussian(-1);
   syncPresetHighlight();
   buildAppearanceList();
@@ -535,10 +591,10 @@ async function loadPreset(preset) {
   try {
     let meta = null;
     if (preset.metaUrl) {
-      const res = await fetch(preset.metaUrl, { signal: abort.signal });
+      const res = await fetch(withVer(preset.metaUrl), { signal: abort.signal });
       if (res.ok) meta = await res.json();
     }
-    const bytes = await fetchBytes(preset.url, (loaded, total) => {
+    const bytes = await fetchBytes(withVer(preset.url), (loaded, total) => {
       const pct = total ? Math.min(100, (loaded / total) * 100) : 65;
       $('progress-bar').style.width = `${pct.toFixed(1)}%`;
       $('progress-text').textContent = total ? `${megabytes(loaded)} / ${megabytes(total)}` : megabytes(loaded);
@@ -546,19 +602,25 @@ async function loadPreset(preset) {
 
     $('progress-text').textContent = 'Unpacking VSNF & 3D Gaussians…';
     const model = await loadRsplatNpz(bytes, meta);
-    const cameras = meta?.cameras ? parseCamerasJson(JSON.stringify(meta.cameras)) : [];
+    // A newer preset / file load may have started while this one was still decoding
+    if (abort.signal.aborted) return;
+    const cameras = meta?.cameras ? parseCamerasJson(meta.cameras) : [];
     prog.hidden = true;
     installScene(model, { title: meta?.title || preset.title, cameras, presetId: preset.id });
   } catch (err) {
+    if (abort.signal.aborted) return; // the newer load owns the progress panel
     prog.hidden = true;
-    if (err.name === 'AbortError') return;
     toast(`Could not load ${preset.title}: ${err.message}`, true);
+  } finally {
+    if (activeAbort === abort) activeAbort = null;
   }
 }
 
 async function openLocalFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
+  activeAbort?.abort();
+  activeAbort = null;
   const byExt = (ext) => files.find((f) => f.name.toLowerCase().endsWith(ext));
   const metaFile = files.find((f) => f.name.toLowerCase().endsWith('_meta.json'));
   const camFile = files.find((f) => f.name.toLowerCase() === 'cameras.json');
@@ -567,7 +629,7 @@ async function openLocalFiles(fileList) {
   try {
     if (!sceneFile && camFile && state.model) {
       state.cameras = parseCamerasJson(await camFile.text());
-      state.framing = frameScene(state.model, state.cameras, state.forcedUp);
+      applyFraming();
       buildCameraList();
       toast(`Loaded ${state.cameras.length} COLMAP cameras.`);
       wake();
@@ -589,7 +651,7 @@ async function openLocalFiles(fileList) {
       : lower.endsWith('.ply') ? loadPly(bytes)
       : loadSplat(bytes);
 
-    let cameras = meta?.cameras ? parseCamerasJson(JSON.stringify(meta.cameras)) : [];
+    let cameras = meta?.cameras ? parseCamerasJson(meta.cameras) : [];
     if (camFile) cameras = parseCamerasJson(await camFile.text());
 
     $('progress').hidden = true;
@@ -693,39 +755,58 @@ function setTourProgress(p) {
   $('playhead').style.left = pct;
   $('track-fill').style.width = pct;
   $('tour-value').textContent = pct;
+  $('track').setAttribute('aria-valuenow', state.tourProgress.toFixed(3));
 }
 
-function applyTourPose(dt) {
-  if (state.tourMode === 'orbit') {
-    camera.orbitBy(dt * 0.45 * state.tourSpeed);
-    requestSort();
+/** Poses the camera for the current tour progress; `delta` is the progress step (orbit turns delta * 360°). */
+function applyTourPose(delta) {
+  const path = state.tourMode === 'orbit' ? null
+    : state.tourMode === 'keys' && state.path.keys.length >= 2 ? state.path : state.rigPath;
+  if (path?.keys.length >= 2) {
+    camera.snapTo(path.at(state.tourProgress));
   } else {
-    const activePath = state.tourMode === 'keys' && state.path.keys.length >= 2 ? state.path : state.rigPath;
-    if (activePath.keys.length >= 2) {
-      camera.snapTo(activePath.at(state.tourProgress));
-      requestSort();
-    } else {
-      camera.orbitBy(dt * 0.45 * state.tourSpeed);
-      requestSort();
+    // Turntable about the scene center (not the rig view's off-center pivot) keeps 360° rigs in frame
+    camera.orbitBy(delta * 2 * Math.PI, state.framing?.center);
+  }
+  requestSort();
+}
+
+/** HUD FPS from back-to-back animation frames only, averaged over ~0.4 s windows. */
+function updateFps(gap) {
+  const el = $('hud-fps');
+  if (!animating) {
+    fpsWindow.frames = fpsWindow.ms = 0;
+    el.textContent = 'idle';
+  } else if (gap > 0) {
+    fpsWindow.frames++;
+    fpsWindow.ms += gap;
+    if (fpsWindow.ms >= 400) {
+      el.textContent = String(Math.round((1000 * fpsWindow.frames) / fpsWindow.ms));
+      fpsWindow.frames = fpsWindow.ms = 0;
     }
+  } else if (el.textContent === 'idle') {
+    el.textContent = '—';
   }
 }
 
 function frame(now) {
   rafPending = false;
-  const dt = Math.min(0.1, Math.max(1e-4, (now - lastFrameNow) / 1000));
+  // Only a frame that directly follows an animation frame measures a real interval; anything else (first frame
+  // after idle, event-driven redraws, clustered timestamps) advances one nominal 60 Hz step
+  const gap = animating && now > lastFrameNow && now - lastFrameNow < 250 ? now - lastFrameNow : 0;
+  const dt = gap ? Math.min(0.1, gap / 1000) : 1 / 60;
   lastFrameNow = now;
 
   if (state.playing) {
-    const prev = state.tourProgress;
-    const next = prev + (dt * state.tourSpeed) / 10.0;
+    const delta = (dt * state.tourSpeed) / TOUR_SECONDS;
+    const next = state.tourProgress + delta;
     if (state.stopRecording && next >= 1) {
       setTourProgress(1);
       stopWebmRecording();
       setPlaying(false);
     } else {
       setTourProgress(next);
-      applyTourPose(dt);
+      applyTourPose(delta);
     }
     if (state.stopRecording) {
       $('recording-text').textContent = `${Math.round(state.tourProgress * 100)}%`;
@@ -733,17 +814,18 @@ function frame(now) {
   }
 
   const moving = camera.update(dt, now);
-  if (moving) requestSort();
 
-  const viewport = $('viewport');
+  const rect = $('viewport').getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(1, Math.round(viewport.clientWidth * dpr));
-  const h = Math.max(1, Math.round(viewport.clientHeight * dpr));
+  const w = Math.max(1, Math.round(rect.width * dpr));
+  const h = Math.max(1, Math.round(rect.height * dpr));
   renderer.resize(w, h);
-  $('hud-size').textContent = `${w}×${h}`;
+  const sizeText = `${w}×${h}`;
+  if ($('hud-size').textContent !== sizeText) $('hud-size').textContent = sizeText;
 
   if (state.model) {
-    const view = camera.view(w, h);
+    requestSort(); // no-op unless the eye, view axes, frustum, splat scale or PGSO filter changed
+    const view = currentView(w, h);
     renderer.render({
       view,
       panes: activePanes(),
@@ -756,15 +838,9 @@ function frame(now) {
     state.updateSelectedCard?.(view.eye, currentMediumState());
   }
 
-  const instFps = 1 / dt;
-  fpsEma = fpsEma ? fpsEma * 0.9 + instFps * 0.1 : instFps;
-  if (moving || state.playing || state.sorting) {
-    $('hud-fps').textContent = Math.round(fpsEma);
-  } else if ($('hud-fps').textContent === '—') {
-    $('hud-fps').textContent = '60';
-  }
-
-  if (moving || state.playing) wake();
+  animating = moving || state.playing;
+  updateFps(gap);
+  if (animating) wake();
 }
 
 // ---------------------------------------------------------------- controls & events
@@ -772,10 +848,7 @@ function frame(now) {
 function setPlaying(on) {
   state.playing = on;
   $('play').innerHTML = `<svg><use href="#i-${on ? 'pause' : 'play'}"/></svg>`;
-  if (on) {
-    lastFrameNow = performance.now();
-    wake();
-  }
+  if (on) wake();
 }
 
 function stopWebmRecording() {
@@ -911,8 +984,7 @@ function bindEvents() {
   $('up-axis').addEventListener('change', (e) => {
     state.forcedUp = e.target.value === 'auto' ? null : e.target.value.split(',').map(Number);
     if (state.model) {
-      state.framing = frameScene(state.model, state.cameras, state.forcedUp);
-      camera.up = state.framing.up;
+      applyFraming();
       wake();
     }
   });
@@ -938,14 +1010,17 @@ function bindEvents() {
       const rect = $('viewport').getBoundingClientRect();
       state.split = Math.min(0.95, Math.max(0.05, (ev.clientX - rect.left) / Math.max(1, rect.width)));
       $('wipe').style.left = `${(state.split * 100).toFixed(2)}%`;
+      wipeHandle.setAttribute('aria-valuenow', String(Math.round(state.split * 100)));
       wake();
     };
     const up = () => {
       wipeHandle.removeEventListener('pointermove', move);
       wipeHandle.removeEventListener('pointerup', up);
+      wipeHandle.removeEventListener('pointercancel', up);
     };
     wipeHandle.addEventListener('pointermove', move);
     wipeHandle.addEventListener('pointerup', up);
+    wipeHandle.addEventListener('pointercancel', up);
   });
 
   // Right dock: VSNF & Beer-Lambert sliders
@@ -1053,21 +1128,18 @@ function bindEvents() {
       const p = Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width)));
       const delta = p - state.tourProgress;
       setTourProgress(p);
-      if (state.tourMode === 'orbit') {
-        camera.orbitBy(delta * Math.PI * 2);
-        requestSort();
-      } else {
-        applyTourPose(0);
-      }
+      applyTourPose(delta);
       wake();
     };
     scrub(e);
     const up = () => {
       track.removeEventListener('pointermove', scrub);
       track.removeEventListener('pointerup', up);
+      track.removeEventListener('pointercancel', up);
     };
     track.addEventListener('pointermove', scrub);
     track.addEventListener('pointerup', up);
+    track.addEventListener('pointercancel', up);
   });
 
   $('add-key').addEventListener('click', () => {
@@ -1107,7 +1179,8 @@ function bindEvents() {
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
-    if (e.target.matches('input, select, textarea')) return;
+    // Leave browser shortcuts (Ctrl+R, Cmd+W, Ctrl+C, …) alone instead of flying or toggling layers
+    if (e.target.matches('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
     if (camera.key(e, true)) return;
     if (e.key >= '1' && e.key <= '7') {
       const m = RENDER_MODES[Number(e.key) - 1];
@@ -1165,6 +1238,14 @@ function bindEvents() {
   });
   window.addEventListener('keyup', (e) => camera.key(e, false));
   new ResizeObserver(() => wake()).observe($('viewport'));
+  // Moving between monitors or zooming changes devicePixelRatio without resizing the viewport element
+  const watchPixelRatio = () => matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    .addEventListener('change', () => { watchPixelRatio(); wake(); }, { once: true });
+  watchPixelRatio();
+  $('canvas').addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    toast('The GPU reset the WebGL context. Reload the page to restore the 3D view.', true);
+  });
 }
 
 // ---------------------------------------------------------------- startup
@@ -1176,7 +1257,7 @@ async function init() {
     $('toggle-right').setAttribute('aria-pressed', 'false');
   }
   try {
-    const res = await fetch('scenes/manifest.json');
+    const res = await fetch(withVer('scenes/manifest.json'));
     if (res.ok) {
       const manifest = await res.json();
       if (Array.isArray(manifest) && manifest.length) state.presets = manifest;

@@ -3,7 +3,7 @@
 //
 // Poses use the COLMAP convention: the rotation's columns are right (+x), down (+y) and forward (+z).
 
-import { eigenSymmetric3 } from './rsplat-math.js';
+import { FRUSTUM_SLACK, eigenSymmetric3 } from './rsplat-math.js';
 
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -64,7 +64,8 @@ const POLE_LIMIT = 0.996;
 const TAP_SLOP = 4;
 
 export class CameraController {
-  pose = { eye: [0, 0, 0], q: [0, 0, 0, 1], fovY: 0.8, distance: 1, aspect: Infinity };
+  // aspect: captured frame W/H that a rig pose covers (Infinity = free camera); fxRatio: pinhole fx / fy
+  pose = { eye: [0, 0, 0], q: [0, 0, 0, 1], fovY: 0.8, distance: 1, aspect: Infinity, fxRatio: 1 };
   up = [0, -1, 0];
   sceneRadius = 1;
 
@@ -122,7 +123,7 @@ export class CameraController {
     if (this.pose.aspect < Infinity) {
       const { clientWidth, clientHeight } = this.element;
       const { focal } = this.view(clientWidth, clientHeight);
-      this.pose = { ...this.pose, fovY: 2 * Math.atan(clientHeight / (2 * focal)), aspect: Infinity };
+      this.pose = { ...this.pose, fovY: 2 * Math.atan(clientHeight / (2 * focal[1])), aspect: Infinity };
     }
     for (const [name, delta] of Object.entries(deltas)) this.#pending[name] += delta;
     this.moved();
@@ -150,18 +151,32 @@ export class CameraController {
 
   view(width, height) {
     const R = this.rotation;
+    const { fovY, aspect, fxRatio = 1 } = this.pose;
+    const tanY = Math.tan(fovY / 2);
+    // Rig poses scale the captured frame to cover the canvas; free poses keep the vertical FoV
+    const fy = Math.max(height, width / aspect) / (2 * tanY), fx = fy * fxRatio;
+    const rig = aspect < Infinity;
     return {
       eye: this.pose.eye,
       w2c: [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]],
-      focal: Math.max(height, width / this.pose.aspect) / (2 * Math.tan(this.pose.fovY / 2)),
+      focal: [fx, fy],
+      // EWA slope clamp of the reference rasterizer (1.3 tan of the captured FoV when snapped to a rig view)
+      limit: [
+        FRUSTUM_SLACK * Math.max(width / (2 * fx), rig ? (aspect * tanY) / fxRatio : 0),
+        FRUSTUM_SLACK * Math.max(height / (2 * fy), rig ? tanY : 0),
+      ],
       width,
       height,
     };
   }
 
-  /** Smoothly orbits around the current pivot by `yawRad` without cancelling user smoothing. */
-  orbitBy(yawRad) {
-    this.#orbit(yawRad, 0, 0);
+  /** Yaws about `up` around `center` (turntable) or the current pivot, without cancelling user smoothing. */
+  orbitBy(yawRad, center = null) {
+    if (!center) return this.#orbit(yawRad, 0, 0);
+    const turn = quatAround(this.up, yawRad), R = quatToMatrix(turn);
+    const d = add(this.pose.eye, center, -1);
+    this.pose.q = normalize(quatMultiply(turn, this.pose.q));
+    this.pose.eye = add(center, [0, 3, 6].map((r) => R[r] * d[0] + R[r + 1] * d[1] + R[r + 2] * d[2]));
   }
 
   update(dt, now) {
@@ -179,7 +194,8 @@ export class CameraController {
     const R = this.rotation, column = (c) => [R[c], R[c + 3], R[c + 6]];
     if (step.panX || step.panY) {
       const worldPerPixel = 2 * Math.tan(this.pose.fovY / 2) * this.pose.distance / Math.max(1, this.element.clientHeight);
-      this.pose.eye = add(add(this.pose.eye, column(0), -step.panX * worldPerPixel), column(1), -step.panY * worldPerPixel);
+      const panX = -step.panX * worldPerPixel / (this.pose.fxRatio ?? 1);
+      this.pose.eye = add(add(this.pose.eye, column(0), panX), column(1), -step.panY * worldPerPixel);
     }
     if (step.yaw || step.pitch || step.zoom) this.#orbit(step.yaw, step.pitch, step.zoom);
 
@@ -211,7 +227,8 @@ export class CameraController {
 
   #advanceFlight(now) {
     const { from, to, started, pivot } = this.#flight;
-    const s = Math.min(1, (now - started) / FLIGHT_MS);
+    // rAF timestamps can precede the performance.now() taken in the input handler that started the flight
+    const s = Math.min(1, Math.max(0, (now - started) / FLIGHT_MS));
     const eased = s < 0.5 ? 4 * s ** 3 : 1 - (2 - 2 * s) ** 3 / 2;
     this.pose = {
       eye: from.eye.map((v, c) => lerp(v, to.eye[c], eased)),
@@ -219,6 +236,7 @@ export class CameraController {
       fovY: lerp(from.fovY, to.fovY, eased),
       distance: lerp(from.distance, to.distance, eased),
       aspect: 1 / lerp(1 / from.aspect, 1 / to.aspect, eased),
+      fxRatio: lerp(from.fxRatio ?? 1, to.fxRatio ?? 1, eased),
     };
     if (pivot) this.pose.eye = add(pivot, this.forward, -this.pose.distance);
     if (s < 1) return true;
@@ -255,19 +273,21 @@ export class CameraController {
   }
 }
 
-export function rigPose({ eye, rotation, fovY, width, height }, target) {
+export function rigPose({ eye, rotation, fovY, fx, fy, width, height }, target) {
   const depth = dot(add(target, eye, -1), [rotation[2], rotation[5], rotation[8]]);
   return {
     eye,
     q: matrixToQuat(rotation),
     fovY,
     aspect: width / height || Infinity,
+    fxRatio: fx > 0 && fy > 0 ? fx / fy : 1,
     distance: Math.max(depth, 0.1 * Math.hypot(...add(target, eye, -1))),
   };
 }
 
 export class CameraPath {
   keys = [];
+  closed = false; // closed loops wrap from the last key back to the first at t = 1
 
   add(t, pose) {
     this.remove(t);
@@ -280,14 +300,23 @@ export class CameraPath {
   }
 
   at(t) {
-    const { keys } = this;
-    const last = keys.length - 1;
-    if (t <= keys[0].t) return keys[0];
-    if (t >= keys[last].t) return keys[last];
-    const k = keys.findIndex((key) => key.t > t) - 1;
-    const a = keys[k], b = keys[k + 1];
-    const p0 = keys[Math.max(0, k - 1)], p3 = keys[Math.min(last, k + 2)];
-    const u = (t - a.t) / (b.t - a.t);
+    const { keys, closed } = this;
+    const n = keys.length;
+    let k = 0;
+    if (closed) {
+      t -= Math.floor(t);
+      k = n - 1;
+      while (k > 0 && keys[k].t > t) k--;
+      if (keys[k].t > t) k = n - 1; // before the first key: still on the wrap-around segment
+    } else {
+      if (t <= keys[0].t) return keys[0];
+      if (t >= keys[n - 1].t) return keys[n - 1];
+      k = keys.findIndex((key) => key.t > t) - 1;
+    }
+    const key = (j) => keys[closed ? (j + n) % n : Math.min(n - 1, Math.max(0, j))];
+    const a = key(k), b = key(k + 1), p0 = key(k - 1), p3 = key(k + 2);
+    const span = b.t > a.t ? b.t - a.t : b.t + 1 - a.t;
+    const u = Math.min(1, Math.max(0, (t >= a.t ? t - a.t : t + 1 - a.t) / span));
     const catmullRom = (y0, y1, y2, y3) => 0.5 * (2 * y1 + (-y0 + y2) * u
       + (2 * y0 - 5 * y1 + 4 * y2 - y3) * u * u + (-y0 + 3 * y1 - 3 * y2 + y3) * u ** 3);
     return {
@@ -296,12 +325,34 @@ export class CameraPath {
       fovY: lerp(a.fovY, b.fovY, u),
       distance: lerp(a.distance, b.distance, u),
       aspect: 1 / lerp(1 / a.aspect, 1 / b.aspect, u),
+      fxRatio: lerp(a.fxRatio ?? 1, b.fxRatio ?? 1, u),
     };
   }
 
   curve(samples = 96) {
     return this.keys.length < 2 ? [] : Array.from({ length: samples + 1 }, (_, k) => this.at(k / samples).eye);
   }
+}
+
+/**
+ * Orders rig cameras by azimuth about `up` through `center`, starting after the widest angular gap so the
+ * tour sweeps once across the rig instead of zig-zagging in file order. Rigs that surround the subject
+ * (widest gap < 135°, e.g. BlueCoral3D 360° dives) become closed loops starting at `home`.
+ */
+export function tourOrder(cameras, center, up, home = cameras[0]) {
+  const a = normalize(cross(up, Math.abs(up[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), b = cross(up, a);
+  const ring = cameras.map((cam) => {
+    const d = add(cam.eye, center, -1);
+    return { cam, phi: Math.atan2(dot(d, b), dot(d, a)) };
+  }).sort((p, q) => p.phi - q.phi);
+  let start = 0, widest = 0;
+  ring.forEach((r, k) => {
+    const gap = (k + 1 < ring.length ? ring[k + 1].phi : ring[0].phi + 2 * Math.PI) - r.phi;
+    if (gap > widest) [widest, start] = [gap, (k + 1) % ring.length];
+  });
+  const closed = ring.length >= 3 && widest < 0.75 * Math.PI;
+  if (closed) start = Math.max(0, ring.findIndex((r) => r.cam === home));
+  return { cameras: [...ring.slice(start), ...ring.slice(0, start)].map((r) => r.cam), closed };
 }
 
 function solveSym3([a00, a01, a02, a11, a12, a22], [b0, b1, b2]) {
@@ -369,11 +420,7 @@ export function frameScene(model, cameras, forcedUp = null) {
     if (rigRadius > 0.1) radius = Math.min(radius, rigRadius * 1.6);
   }
 
-  let up = forcedUp;
-  if (!up && cameras.length) {
-    const sum = cameras.reduce((acc, { rotation: R }) => [acc[0] - R[1], acc[1] - R[4], acc[2] - R[7]], [0, 0, 0]);
-    if (Math.hypot(...sum) > 1e-3) up = normalize(sum);
-  }
+  let up = forcedUp || (cameras.length ? estimateUp(cameras) : null);
   if (!up) {
     const flattest = eigenSymmetric3(cov).vectors[0];
     const zAxis = [0, 1, 2].reduce((best, a) => (Math.abs(flattest[a]) > Math.abs(flattest[best]) ? a : best), 2);
@@ -395,9 +442,32 @@ export function frameScene(model, cameras, forcedUp = null) {
   } else {
     const fovY = 0.78, distance = radius * 2.1;
     const eye = add(add(add(center, axisA, distance * 0.76), axisB, -distance * 0.56), up, distance * 0.34);
-    home = { eye, q: lookRotation(add(center, eye, -1), up), fovY, distance, aspect: Infinity };
+    home = { eye, q: lookRotation(add(center, eye, -1), up), fovY, distance, aspect: Infinity, fxRatio: 1 };
   }
   return { center, radius, up, grid, home };
+}
+
+/**
+ * World up for a camera rig. Divers pitch toward the reef but rarely roll, so up is the direction most
+ * orthogonal to every camera's right axis (nerfstudio "vertical"). Averaging camera up vectors instead
+ * leans toward the mean pitch on partial or tilted 360° trajectories. The mean up only fixes the sign, and
+ * is used directly (made orthogonal to the shared right axis) for degenerate forward-facing rigs.
+ */
+function estimateUp(cameras) {
+  const mean = [0, 0, 0], M = [0, 0, 0, 0, 0, 0];
+  for (const { rotation: R } of cameras) {
+    const rx = R[0], ry = R[3], rz = R[6];
+    mean[0] -= R[1]; mean[1] -= R[4]; mean[2] -= R[7];
+    M[0] += rx * rx; M[1] += rx * ry; M[2] += rx * rz; M[3] += ry * ry; M[4] += ry * rz; M[5] += rz * rz;
+  }
+  if (Math.hypot(...mean) < 1e-6) return null;
+  const { values, vectors } = eigenSymmetric3(M);
+  // Right axes span a plane (second singular value > 0.17 sqrt(n)) -> its normal; else project the mean up
+  const up = values[1] > 0.0289 * cameras.length
+    ? vectors[0]
+    : add(mean, vectors[2], -dot(mean, vectors[2]));
+  const n = normalize(up);
+  return dot(n, mean) < 0 ? n.map((v) => -v) : n;
 }
 
 export function downloadBlob(blob, filename) {

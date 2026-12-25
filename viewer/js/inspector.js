@@ -85,8 +85,13 @@ export function showGaussian(container, model, index) {
   </div>`;
 
   const live = Object.fromEntries([...container.querySelectorAll('[data-live]')].map((el) => [el.dataset.live, el]));
+  let shown = '';
   return (eye, mediumState) => {
     const rad = evaluateGaussianRadiance(model, index, eye, mediumState);
+    // Called every animation frame: only touch the DOM when a displayed value actually changes
+    const key = [rad.v, rad.b, rad.tD, rad.intrinsic, rad.full].map((x) => vector(x, 3)).join('|');
+    if (key === shown) return;
+    shown = key;
     const chip = (rgb) => `<span style="display:inline-flex;align-items:center;gap:5px"><i class="swatch" style="background:${rgbHex(rgb)}"></i>${vector(rgb, 2)}</span>`;
     live.v.textContent = vector(rad.v, 3);
     live.b.textContent = vector(rad.b, 3);

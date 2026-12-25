@@ -25,12 +25,13 @@ export const SH_BAND_RANGES = [[0, 0], [0, 3], [3, 8], [8, 15]];
 
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
+const softplus = (x) => (x > 20 ? x : Math.log1p(Math.exp(x)));
 
+/** GaussianModel.get_opacity_effective (eval): use_bound only selects how sigma is parameterized. */
 export function pgsoExpectedOpacity(mu, eta, sigmaMax = 2.0, gammaOmega = 1.0, useGate = true, useBound = true) {
-  const sigma = sigmaMax * sigmoid(eta);
+  const sigma = useBound ? sigmaMax * sigmoid(eta) : softplus(eta);
   const omega = useGate ? Math.exp(-gammaOmega * sigma * sigma) : 1.0;
-  const denom = useBound ? Math.sqrt(1 + (Math.PI / 8) * sigma * sigma) : 1.0;
-  const alpha = omega * sigmoid(mu / denom);
+  const alpha = omega * sigmoid(mu / Math.sqrt(1 + (Math.PI / 8) * sigma * sigma));
   return { alpha, omega, sigma };
 }
 
@@ -175,11 +176,15 @@ export function eigenSymmetric3([a00, a01, a02, a11, a12, a22]) {
     }
     [A[p][p], A[q][q], A[p][q], A[q][p]] = [A[p][p] - t * A[p][q], A[q][q] + t * A[p][q], 0, 0];
   }
-  const order = [0, 1, 2].sort((i, j) => A[i][i] - A[j][i]);
+  const order = [0, 1, 2].sort((i, j) => A[i][i] - A[j][j]);
   return { values: order.map((i) => A[i][i]), vectors: order.map((i) => [V[0][i], V[1][i], V[2][i]]) };
 }
 
-export function projectGaussian(model, i, { eye, w2c, focal, width, height }, display) {
+/** CPU mirror of SPLAT_VERTEX: pinhole (fx, fy) EWA projection with the reference 1.3 tan(FoV) slope clamp. */
+export function projectGaussian(model, i, view, display) {
+  const { eye, w2c, focal: [fx, fy], width, height } = view;
+  const [limX, limY] = view.limit || [FRUSTUM_SLACK * width / (2 * fx), FRUSTUM_SLACK * height / (2 * fy)];
+  const dilation = view.dilation ?? PIXEL_VARIANCE;
   const omega = model.omega[i];
   if (omega < (display.omegaMin || 0)) return null;
   let opacity = model.alpha[i];
@@ -192,20 +197,19 @@ export function projectGaussian(model, i, { eye, w2c, focal, width, height }, di
   const cam = [dot3(row(0), d), dot3(row(1), d), dot3(row(2), d)];
   if (cam[2] <= NEAR_Z) return null;
 
-  const limX = FRUSTUM_SLACK * width / (2 * focal), limY = FRUSTUM_SLACK * height / (2 * focal);
   const sx = Math.min(limX, Math.max(-limX, cam[0] / cam[2])), sy = Math.min(limY, Math.max(-limY, cam[1] / cam[2]));
-  const scale = focal / cam[2] * display.scale;
-  const u = row(0).map((v, k) => scale * (v - sx * row(2)[k]));
-  const v = row(1).map((v, k) => scale * (v - sy * row(2)[k]));
+  const k = display.scale / cam[2];
+  const u = row(0).map((v, c) => fx * k * (v - sx * row(2)[c]));
+  const v = row(1).map((v, c) => fy * k * (v - sy * row(2)[c]));
   const [c00, c01, c02, c11, c12, c22] = model.cov.subarray(i * 6, i * 6 + 6);
   const quad = (p, q) => p[0] * (c00 * q[0] + c01 * q[1] + c02 * q[2])
     + p[1] * (c01 * q[0] + c11 * q[1] + c12 * q[2]) + p[2] * (c02 * q[0] + c12 * q[1] + c22 * q[2]);
   return {
-    x: width / 2 + focal * cam[0] / cam[2],
-    y: height / 2 + focal * cam[1] / cam[2],
+    x: width / 2 + fx * cam[0] / cam[2],
+    y: height / 2 + fy * cam[1] / cam[2],
     depth: cam[2],
     opacity,
-    cov2d: [quad(u, u) + PIXEL_VARIANCE, quad(u, v), quad(v, v) + PIXEL_VARIANCE],
+    cov2d: [quad(u, u) + dilation, quad(u, v), quad(v, v) + dilation],
   };
 }
 

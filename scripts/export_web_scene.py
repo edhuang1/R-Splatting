@@ -4,7 +4,8 @@
 Features:
   - 3D Morton Z-order spatial sorting for high deflate compression & GPU texture cache locality
   - Flash4DGS-style Compact Prefix Storage (CPS): adaptive per-Gaussian SH degree (0..3) in uint8
-    with per-row-channel float32 scales
+    with per-row-channel float32 scales; each splat keeps only the bands whose worst-case RGB effect
+    (opacity x VSNF scale x SH basis bound) exceeds --sh-tolerance 8-bit levels
   - Affine uint8 VSNF cached modulation tables (v_i^m, b_i^m) across all M+1 / reference mediums
   - Multi-view occlusion-aware CUDA GaussianRasterizer importance scoring when --max-gaussians > 0
     (with pure-PyTorch multi-camera frustum solid-angle fallback when CUDA rasterizer is absent)
@@ -16,6 +17,7 @@ import argparse
 import inspect
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -153,6 +155,70 @@ def morton_sort_indices(xyz_np: np.ndarray) -> np.ndarray:
     return np.argsort(code, kind="mergesort")
 
 
+def read_cfg_ints(model_path: Path) -> Dict[str, int]:
+    """Integer training arguments from the `cfg_args` Namespace dump (empty when absent)."""
+    cfg = model_path / "cfg_args"
+    if not cfg.is_file():
+        return {}
+    text = cfg.read_text(encoding="utf-8", errors="ignore")
+    return {key: int(val) for key, val in re.findall(r"(\w+)=(-?\d+)(?=[,)])", text)}
+
+
+def training_size(width: int, height: int, resolution: int) -> Tuple[int, int]:
+    """Training image size, mirroring utils/camera_utils._compute_resolution (resolution_scale = 1)."""
+    if resolution in (1, 2, 4, 8):
+        return round(width / resolution), round(height / resolution)
+    down = (width / 1600.0 if width > 1600 else 1.0) if resolution == -1 else width / float(resolution)
+    return int(width / down), int(height / down)
+
+
+SH_BAND_ROWS = ((0, 3), (3, 8), (8, 15))
+# sum_{l > L} (2l + 1) / (4 pi) for L = 0, 1, 2: squared max over directions of the dropped real-SH bands
+SH_TAIL_BASIS = np.array([15.0, 12.0, 7.0], dtype=np.float32) / (4.0 * math.pi)
+
+
+def cps_sh_levels(sh: np.ndarray, alpha: np.ndarray, v_abs: np.ndarray, max_degree: int, tolerance: float) -> np.ndarray:
+    """Smallest per-splat SH degree whose truncation moves a splat's RGB by at most `tolerance` 8-bit levels.
+
+    By the real-SH addition theorem and Cauchy-Schwarz, dropping bands l > L changes splat i's color in
+    any view direction by at most  alpha_i * |v_i| * sqrt(sum_{l>L} (2l+1) / 4pi) * ||k_{i, l>L}||_2  per
+    channel (alpha: PGSO expected opacity, v: largest VSNF scale over all exported modes, Beer-Lambert
+    T_d <= 1), so bands that can never reach the tolerance are cut.
+    """
+    energy = np.stack([np.square(sh[:, a:b, :]).sum(axis=1) for a, b in SH_BAND_ROWS], axis=1)  # [N, 3, 3]
+    tails = np.cumsum(energy[:, ::-1], axis=1)[:, ::-1]  # [N, L, 3]: energy of bands above L = 0, 1, 2
+    worst = np.sqrt(tails * SH_TAIL_BASIS[None, :, None]) * v_abs[:, None, :]
+    err = 255.0 * alpha[:, None] * worst.max(axis=2)  # [N, L] in 8-bit RGB levels
+    levels = np.select([err[:, 0] <= tolerance, err[:, 1] <= tolerance, err[:, 2] <= tolerance], [0, 1, 2], default=3)
+    return np.minimum(levels, max_degree).astype(np.uint8)
+
+
+def near_field_fade_flags(
+    xyz: np.ndarray, scale: np.ndarray, rot: np.ndarray, eyes: np.ndarray, k: float = 2.2, min_aspect: float = 0.1
+) -> np.ndarray:
+    """uint8 flags for splats the viewer may fade while the eye is inside them (EWA degenerates there).
+
+    Only well-conditioned (volumetric) splats qualify, and never one whose k-sigma ellipsoid holds a rig
+    camera center, so every ground-truth train / test view renders exactly as the reference rasterizer.
+    """
+    flags = (scale.min(axis=1) >= min_aspect * scale.max(axis=1)).astype(np.uint8)
+    cand = np.nonzero(flags)[0]
+    w, x, y, z = rot[cand].T  # normalized (w, x, y, z); rows of R^T for the 3DGS build_rotation matrix R
+    rt = np.stack([
+        np.stack([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], axis=-1),
+        np.stack([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], axis=-1),
+        np.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], axis=-1),
+    ], axis=1)
+    pos, inv_s, reach2 = xyz[cand], 1.0 / scale[cand], (k * scale[cand].max(axis=1)) ** 2
+    for eye in eyes:
+        d = eye[None, :] - pos
+        hit = np.nonzero(np.einsum("ni,ni->n", d, d) < reach2)[0]
+        if hit.size:
+            local = np.einsum("nij,nj->ni", rt[hit], d[hit]) * inv_s[hit]  # S^-1 R^T d: Mahalanobis frame
+            flags[cand[hit[np.einsum("ni,ni->n", local, local) < k * k]]] = 0
+    return flags
+
+
 def find_latest_ply(model_path: Path, iteration: Optional[int] = None) -> Path:
     ckpt_root = model_path / "ckpts_point_cloud"
     if iteration is not None and iteration > 0:
@@ -217,6 +283,7 @@ def encode_folder_mean_latent(
     train_stems: Optional[set],
     device: torch.device,
     max_views: int = 32,
+    size: int = 256,
 ) -> Optional[torch.Tensor]:
     if not folder.is_dir():
         return None
@@ -232,7 +299,7 @@ def encode_folder_mean_latent(
     if len(files) > max_views:
         idx = np.linspace(0, len(files) - 1, max_views, dtype=int)
         files = [files[i] for i in idx]
-    latents = [ae.encode(load_image_tensor(p).to(device)) for p in files]
+    latents = [ae.encode(load_image_tensor(p, size).to(device)) for p in files]
     return F.normalize(torch.cat(latents, dim=0).mean(dim=0, keepdim=True), dim=-1)
 
 
@@ -379,6 +446,7 @@ def export_checkpoint(
     max_gaussians: int = 0,
     min_opacity: float = 0.015,
     sh_degree: int = 3,
+    sh_tolerance: float = 1.0,
     ref_image: Optional[Path] = None,
     scene_id: Optional[str] = None,
     title: Optional[str] = None,
@@ -390,6 +458,7 @@ def export_checkpoint(
     state_path = ply_path.parent / "rsplat_state.pth"
     run_meta_path = model_path / "run_meta.json"
     run_meta = json.loads(run_meta_path.read_text(encoding="utf-8")) if run_meta_path.is_file() else {}
+    cfg = read_cfg_ints(model_path)
 
     test_stems = load_test_split_stems(source_path)
     cameras_out = []
@@ -400,16 +469,19 @@ def export_checkpoint(
             img_name = str(entry.get("img_name", f"view_{idx:03d}"))
             stem = Path(img_name).stem
             is_test = (stem in test_stems) if test_stems is not None else (idx % 8 == 0)
+            # cameras.json holds source-image intrinsics; export the training-resolution pinhole the model saw
+            w0, h0 = int(entry["width"]), int(entry["height"])
+            w, h = training_size(w0, h0, cfg.get("resolution", 1))
             cameras_out.append(
                 {
                     "id": int(entry.get("id", idx)),
                     "img_name": img_name,
-                    "width": int(entry["width"]),
-                    "height": int(entry["height"]),
+                    "width": w,
+                    "height": h,
                     "position": [round(float(x), 5) for x in entry["position"]],
                     "rotation": [[round(float(x), 6) for x in row] for row in entry["rotation"]],
-                    "fx": round(float(entry["fx"]), 3),
-                    "fy": round(float(entry["fy"]), 3),
+                    "fx": round(float(entry["fx"]) * w / w0, 3),
+                    "fy": round(float(entry["fy"]) * h / h0, 3),
                     "test": bool(is_test),
                 }
             )
@@ -439,17 +511,21 @@ def export_checkpoint(
     state = torch.load(str(state_path), map_location="cpu") if state_path.is_file() else {}
     sigma_max = float(state.get("pgso_sigma_max", 2.0))
     pgso_beta = float(state.get("pgso_beta", 1.0))
+    use_pgso = bool(state.get("use_pgso", True))
     use_gate = bool(state.get("pgso_use_gate", True))
     use_bound = bool(state.get("pgso_use_bound", True))
-    s_depth = float(state.get("scene_depth_scale", state.get("spatial_lr_scale", 1.0)) or 1.0)
+    # load_ckpt_ply + render(): depth_scale = scene_depth_scale or max(spatial_lr_scale, 1)
+    spatial = float(state.get("spatial_lr_scale", 1.0))
+    s_depth = float(state.get("scene_depth_scale", spatial or 1.0)) or max(spatial, 1.0)
 
     prop_names = {p.name for p in ply.properties}
-    if "opacity_eta" in prop_names:
+    if use_pgso and "opacity_eta" in prop_names:
+        # get_opacity_effective (eval): use_bound only picks the sigma parameterization; the probit-style
+        # sqrt(1 + pi sigma^2 / 8) expectation denominator always applies
         eta_t = torch.from_numpy(np.asarray(ply["opacity_eta"], dtype=np.float32))
-        sigma_t = sigma_max * torch.sigmoid(eta_t)
-        omega_t = torch.exp(-pgso_beta * sigma_t * sigma_t) if use_gate else torch.ones_like(sigma_t)
-        denom_t = torch.sqrt(1.0 + (math.pi / 8.0) * sigma_t * sigma_t) if use_bound else torch.ones_like(sigma_t)
-        alpha_t = omega_t * torch.sigmoid(mu_t / denom_t)
+        sigma_t = sigma_max * torch.sigmoid(eta_t) if use_bound else F.softplus(eta_t)
+        omega_t = torch.exp(-pgso_beta * sigma_t.square()) if use_gate else torch.ones_like(sigma_t)
+        alpha_t = omega_t * torch.sigmoid(mu_t / torch.sqrt(1.0 + (math.pi / 8.0) * sigma_t.square()))
     else:
         alpha_t = torch.sigmoid(mu_t)
         omega_t = torch.ones_like(alpha_t)
@@ -477,53 +553,41 @@ def export_checkpoint(
     alpha_u8 = np.clip(np.round(alpha_np[keep_idx] * 255.0), 0, 255).astype(np.uint8)
     omega_u8 = np.clip(np.round(omega_np[keep_idx] * 255.0), 0, 255).astype(np.uint8)
     dc_k = np.clip(dc_np[keep_idx], -32.0, 32.0).astype(np.float16)
+    rig_eyes = np.asarray([c["position"] for c in cameras_out], dtype=np.float32).reshape(-1, 3)
+    fade_u8 = near_field_fade_flags(xyz_k, scale_np[keep_idx], rot_sub, rig_eyes)
 
-    # Adaptive Compact Prefix Storage (CPS) for view-dependent SH up to sh_degree (0..3)
+    # View-dependent SH rows up to sh_degree (0..3); per-splat CPS degrees are chosen once VSNF scales are known
     target_deg = max(0, min(int(sh_degree), 3))
     avail_rows = min(sh_np.shape[1], (target_deg + 1) ** 2 - 1)
     sh_sub = np.zeros((n_keep, 15, 3), dtype=np.float32)
     if avail_rows > 0:
         sh_sub[:, :avail_rows, :] = sh_np[keep_idx, :avail_rows, :]
 
-    if target_deg == 0 or avail_rows == 0:
-        sh_levels = np.zeros(n_keep, dtype=np.uint8)
-    else:
-        n1 = np.linalg.norm(sh_sub[:, 0:3, :].reshape(n_keep, -1), axis=-1)
-        n2 = np.linalg.norm(sh_sub[:, 3:8, :].reshape(n_keep, -1), axis=-1) if target_deg >= 2 else np.zeros(n_keep)
-        n3 = np.linalg.norm(sh_sub[:, 8:15, :].reshape(n_keep, -1), axis=-1) if target_deg >= 3 else np.zeros(n_keep)
-        sh_levels = np.zeros(n_keep, dtype=np.uint8)
-        sh_levels = np.where(n1 > 0.02, 1, sh_levels)
-        if target_deg >= 2:
-            sh_levels = np.where(n2 > 0.035, 2, sh_levels)
-        if target_deg >= 3:
-            sh_levels = np.where(n3 > 0.045, 3, sh_levels)
-        sh_levels = sh_levels.astype(np.uint8)
-
-    sh_scale = np.maximum(np.percentile(np.abs(sh_sub), 99.95, axis=0), 1e-4).astype(np.float32)  # [15, 3]
-    sh_u8_full = np.clip(np.round((sh_sub / sh_scale[None, :, :]) * 127.0) + 128.0, 1, 255).astype(np.uint8)
-    row_counts = np.array([0, 3, 8, 15], dtype=np.int32)[sh_levels]
-    row_grid = np.broadcast_to(np.arange(15)[None, :], (n_keep, 15))
-    sh_u8 = sh_u8_full[row_grid < row_counts[:, None]]  # [total_active_rows, 3] uint8
-
     # Evaluate cached VSNF appearance modes
     modes_meta: List[Dict] = []
     v_u8_list, v_min_list, v_span_list = [], [], []
     b_u8_list, b_min_list, b_span_list = [], [], []
     mode_bg_list, mode_bd_list, mode_bb_list = [], [], []
+    v_abs: Optional[np.ndarray] = None  # largest |v_i^m| over exported modes, bounds the SH rescaling
 
     if "appearance_ae" in state and "modulator_mlp" in state:
-        latent_dim = int(state["embedding"].shape[1])
-        ae = AppearanceAutoEncoder(latent_dim=latent_dim, feature_dim=32, input_size=256, map_size=16).to(device)
+        # Network sizes as in GaussianModel.__init__: the state dict fixes latent / embedding dims, cfg_args the rest
+        latent_dim = int(state["modulator_mlp"]["global_branch.0.weight"].shape[1])
+        feature_dim = cfg.get("feature_dim", 32)
+        input_size = cfg.get("encoder_input_size", 256)
+        ae = AppearanceAutoEncoder(
+            latent_dim=latent_dim, feature_dim=feature_dim, input_size=input_size, map_size=16
+        ).to(device)
         ae.load_state_dict(state["appearance_ae"])
         ae.eval()
 
         mlp = AppearanceModulatorMLP(
             latent_dim=latent_dim,
-            feature_dim=32,
+            feature_dim=feature_dim,
             embed_dim=int(state["embedding"].shape[1]),
             sh_degree=3,
-            pos_multires=6,
-            hidden_dim=64,
+            pos_multires=cfg.get("pos_multires", 6),
+            hidden_dim=cfg.get("mlp_hidden_dim", 64),
             num_layers=2,
         ).to(device)
         mlp.load_state_dict(state["modulator_mlp"], strict=False)
@@ -552,19 +616,19 @@ def export_checkpoint(
 
         if 1 <= best_m <= len(enh_folders):
             best_folder = enh_folders[best_m - 1]
-            z_best = encode_folder_mean_latent(ae, best_folder, train_stems, device)
+            z_best = encode_folder_mean_latent(ae, best_folder, train_stems, device, size=input_size)
             nice = UI_NAMES.get(best_folder.name.lower(), best_folder.name)
             candidate_specs.append(("restored", f"Restored (Auto m* · {nice})", "restored", z_best))
 
         if source_path is not None and (source_path / "images").is_dir():
-            z_raw = encode_folder_mean_latent(ae, source_path / "images", train_stems, device)
+            z_raw = encode_folder_mean_latent(ae, source_path / "images", train_stems, device, size=input_size)
             candidate_specs.append(("raw", "Raw Underwater (m = 0)", "raw", z_raw))
 
         alt_added = 0
         for idx_1based, folder in enumerate(enh_folders, start=1):
             if idx_1based == best_m:
                 continue
-            z_alt = encode_folder_mean_latent(ae, folder, train_stems, device)
+            z_alt = encode_folder_mean_latent(ae, folder, train_stems, device, size=input_size)
             if z_alt is not None:
                 nice = UI_NAMES.get(folder.name.lower(), folder.name)
                 candidate_specs.append((f"uir_{folder.name.lower()}", f"UIR Prior · {nice}", "uir", z_alt))
@@ -573,7 +637,7 @@ def export_checkpoint(
                     break
 
         if ref_image is not None and ref_image.is_file():
-            img_ref = load_image_tensor(ref_image).to(device)
+            img_ref = load_image_tensor(ref_image, input_size).to(device)
             z_ref = ae.encode(img_ref)
             candidate_specs.append(("optical_ref", "Zero-Shot Optical Ref", "reference", z_ref))
 
@@ -581,6 +645,7 @@ def export_checkpoint(
             if z is None:
                 continue
             v_arr, b_arr, bg_sh, beta_d, beta_b = evaluate_vsnf_mode(ae, mlp, xyz_t, emb_t, uv_t, z)
+            v_abs = np.abs(v_arr) if v_abs is None else np.maximum(v_abs, np.abs(v_arr))
             vq, vlo, vsp = quantize_affine_u8(v_arr)
             bq, blo, bsp = quantize_affine_u8(b_arr)
             dome_dc = 1.0 / (1.0 + np.exp(-bg_sh[0]))
@@ -616,6 +681,21 @@ def export_checkpoint(
         mode_bg_list.append(bg_def)
         mode_bd_list.append(np.zeros(3, dtype=np.float32))
         mode_bb_list.append(np.zeros(3, dtype=np.float32))
+    if v_abs is None:  # identity modulation without VSNF
+        v_abs = np.ones((n_keep, 3), dtype=np.float32)
+
+    # Adaptive Compact Prefix Storage: per-splat SH degree from the opacity-weighted truncation bound
+    sh_levels = cps_sh_levels(sh_sub, alpha_np[keep_idx], v_abs, target_deg, sh_tolerance)
+    row_counts = np.array([0, 3, 8, 15], dtype=np.int32)[sh_levels]
+    kept_rows = np.arange(15)[None, :] < row_counts[:, None]  # [N, 15] prefix mask
+    # Quantization scales from the rows actually stored, so dropped low-energy rows don't shrink them
+    sh_scale = np.full((15, 3), 1e-4, dtype=np.float32)
+    for r in range(15):
+        stored = np.abs(sh_sub[kept_rows[:, r], r, :])
+        if stored.shape[0]:
+            sh_scale[r] = np.maximum(np.percentile(stored, 99.95, axis=0), 1e-4)
+    sh_u8 = np.clip(np.round(sh_sub / sh_scale[None] * 127.0) + 128.0, 1, 255).astype(np.uint8)[kept_rows]
+    level_share = np.bincount(sh_levels, minlength=4) / max(1, n_keep)
 
     output_npz.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
@@ -626,6 +706,7 @@ def export_checkpoint(
         rot_q=rot_q,
         alpha_u8=alpha_u8,
         omega_u8=omega_u8,
+        fade_u8=fade_u8,
         dc=dc_k,
         sh_levels=sh_levels,
         sh_u8=sh_u8,
@@ -653,6 +734,8 @@ def export_checkpoint(
         "exportedCount": int(n_keep),
         "shDegree": int(target_deg),
         "avgShRows": round(avg_rows, 2),
+        "shTolerance": float(sh_tolerance),
+        "shLevelShare": [round(float(x), 4) for x in level_share],
         "sDepth": round(float(s_depth), 4),
         "cachedFps": round(float(run_meta.get("fps", 0.0)), 1),
         "iterations": int(run_meta.get("iterations", iteration or 0)),
@@ -664,8 +747,8 @@ def export_checkpoint(
     meta_out_path.write_text(json.dumps(meta_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(
         f"[OK] {meta_payload['id']:18s} | {n_keep:9,d} / {n_raw:9,d} splats | "
-        f"CPS avg {avg_rows:4.2f} rows | {len(modes_meta)} VSNF | "
-        f"{npz_bytes / (1024 * 1024):5.2f} MB -> {output_npz}"
+        f"CPS avg {avg_rows:4.2f} rows (deg 0/1/2/3: {' / '.join(f'{100 * x:.0f}%' for x in level_share)}) | "
+        f"{len(modes_meta)} VSNF | {npz_bytes / (1024 * 1024):5.2f} MB -> {output_npz}"
     )
     return meta_payload
 
@@ -679,6 +762,10 @@ def main() -> None:
     parser.add_argument("--max-gaussians", type=int, default=0, help="Max Gaussians to keep (0 = keep all).")
     parser.add_argument("--min-opacity", type=float, default=0.015, help="Minimum effective PGSO test opacity.")
     parser.add_argument("--sh-degree", type=int, default=3, help="Maximum adaptive CPS SH degree (0..3).")
+    parser.add_argument(
+        "--sh-tolerance", type=float, default=1.0,
+        help="Drop SH bands whose worst-case opacity-weighted RGB effect is at most this many 8-bit levels.",
+    )
     parser.add_argument("--ref-image", type=Path, default=None, help="Optional zero-shot reference image.")
     parser.add_argument("--preset-all", action="store_true", help="Batch-export all 8 benchmark scenes.")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "website" / "viewer" / "scenes", help="Output folder.")
@@ -700,6 +787,7 @@ def main() -> None:
                 max_gaussians=cap,
                 min_opacity=args.min_opacity,
                 sh_degree=args.sh_degree,
+                sh_tolerance=args.sh_tolerance,
                 ref_image=r_path,
                 scene_id=spec["id"],
                 title=spec["title"],
@@ -736,6 +824,7 @@ def main() -> None:
         max_gaussians=args.max_gaussians,
         min_opacity=args.min_opacity,
         sh_degree=args.sh_degree,
+        sh_tolerance=args.sh_tolerance,
         ref_image=args.ref_image,
     )
 

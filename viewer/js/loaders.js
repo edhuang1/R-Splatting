@@ -93,7 +93,7 @@ export async function readNpz(bytes) {
     count = Number(view.getBigUint64(z64 + 32, true));
     cdOffset = Number(view.getBigUint64(z64 + 48, true));
   }
-  const arrays = {};
+  const pending = [];
   let cursor = cdOffset;
   for (let e = 0; e < count; e++) {
     if (view.getUint32(cursor, true) !== 0x02014b50) throw new Error('Corrupt .npz central directory.');
@@ -118,21 +118,21 @@ export async function readNpz(bytes) {
     if (!name.endsWith('.npy')) continue;
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
     const payload = bytes.subarray(start, start + compressed);
-    const npy = method === 0 ? payload : method === 8 ? await inflateRaw(payload) : null;
-    if (!npy) throw new Error(`Unsupported ZIP method ${method} in ${name}.`);
-    arrays[name.slice(0, -4)] = parseNpy(npy);
+    if (method !== 0 && method !== 8) throw new Error(`Unsupported ZIP method ${method} in ${name}.`);
+    // Inflate every member concurrently instead of awaiting each DecompressionStream in turn
+    pending.push((method === 0 ? Promise.resolve(payload) : inflateRaw(payload))
+      .then((npy) => [name.slice(0, -4), parseNpy(npy)]));
   }
-  return arrays;
+  return Object.fromEntries(await Promise.all(pending));
 }
 
 function buildCovArray(count, scale, rot) {
   const cov = new Float32Array(count * 6);
+  const s = [0, 0, 0], q = [0, 0, 0, 0];
   for (let i = 0; i < count; i++) {
-    const c = covariance3FromScaleQuat(
-      [scale[i * 3], scale[i * 3 + 1], scale[i * 3 + 2]],
-      [rot[i * 4], rot[i * 4 + 1], rot[i * 4 + 2], rot[i * 4 + 3]],
-    );
-    cov.set(c, i * 6);
+    for (let k = 0; k < 3; k++) s[k] = scale[i * 3 + k];
+    for (let k = 0; k < 4; k++) q[k] = rot[i * 4 + k];
+    cov.set(covariance3FromScaleQuat(s, q), i * 6);
   }
   return cov;
 }
@@ -217,14 +217,7 @@ export async function loadRsplatNpz(bytes, meta = null) {
     const count = arrays.xyz.shape[0];
     const xyz = arrays.xyz.data instanceof Float32Array ? arrays.xyz.data : Float32Array.from(arrays.xyz.data);
     const scale = arrays.scale.data instanceof Float32Array ? arrays.scale.data : Float32Array.from(arrays.scale.data);
-    const rotQ = arrays.rot_q.data;
-    const cov = new Float32Array(count * 6);
-    for (let i = 0; i < count; i++) {
-      cov.set(covariance3FromScaleQuat(
-        [scale[i * 3], scale[i * 3 + 1], scale[i * 3 + 2]],
-        [rotQ[i * 4], rotQ[i * 4 + 1], rotQ[i * 4 + 2], rotQ[i * 4 + 3]],
-      ), i * 6);
-    }
+    const cov = buildCovArray(count, scale, arrays.rot_q.data);
 
     const alphaU8 = arrays.alpha_u8.data;
     const omegaU8 = arrays.omega_u8 ? arrays.omega_u8.data : null;
@@ -279,6 +272,8 @@ export async function loadRsplatNpz(bytes, meta = null) {
       count,
       rawCount: meta?.rawCount || count,
       xyz, cov, scale, alpha, omega, dc,
+      // Exporter-certified near-field fade (no rig camera inside 2.2 sigma); absent in older exports = never fade
+      nearFade: arrays.fade_u8?.data ?? null,
       shLevels, shRowPtr, shU8, shScale, totalShRows,
       maxDegree: Math.max(maxDegree, meta?.shDegree ?? maxDegree),
       sDepth,
@@ -390,7 +385,8 @@ export function loadPly(bytes) {
 
   let fRestCount = 0;
   while (has(`f_rest_${fRestCount}`)) fRestCount++;
-  const shRows = Math.min(15, Math.floor(fRestCount / 3));
+  const restStride = Math.floor(fRestCount / 3); // f_rest is channel-major: f_rest_{c * stride + row}
+  const shRows = Math.min(15, restStride);
 
   const xyz = new Float32Array(count * 3);
   const scale = new Float32Array(count * 3);
@@ -413,8 +409,8 @@ export function loadPly(bytes) {
     for (let r = 0; r < shRows; r++) {
       const o = (i * shRows + r) * 3;
       shFloat[o] = get(`f_rest_${r}`, i);
-      shFloat[o + 1] = get(`f_rest_${shRows + r}`, i);
-      shFloat[o + 2] = get(`f_rest_${2 * shRows + r}`, i);
+      shFloat[o + 1] = get(`f_rest_${restStride + r}`, i);
+      shFloat[o + 2] = get(`f_rest_${2 * restStride + r}`, i);
     }
     if (has('scale_0')) {
       scale[i * 3] = Math.exp(get('scale_0', i));
@@ -482,18 +478,25 @@ export function loadSplat(bytes) {
 }
 
 export function parseCamerasJson(text) {
-  const entries = JSON.parse(text);
+  const entries = typeof text === 'string' ? JSON.parse(text) : text;
   if (!Array.isArray(entries)) throw new Error('cameras.json must be a JSON array.');
-  return entries.map((entry, idx) => ({
-    id: entry.id ?? idx,
-    name: entry.img_name ?? `cam_${String(idx).padStart(3, '0')}`,
-    eye: entry.position,
-    rotation: entry.rotation.flat(),
-    fovY: 2 * Math.atan(entry.height / (2 * entry.fy)),
-    width: entry.width,
-    height: entry.height,
-    test: Boolean(entry.test),
-  }));
+  return entries.map((entry, idx) => {
+    // camera_to_JSON: fx = fov2focal(FoVx, W), fy = fov2focal(FoVy, H); COLMAP intrinsics often differ per axis
+    const fy = Number(entry.fy), fx = Number(entry.fx ?? entry.fy);
+    return {
+      id: entry.id ?? idx,
+      name: entry.img_name ?? `cam_${String(idx).padStart(3, '0')}`,
+      eye: entry.position,
+      rotation: entry.rotation.flat(),
+      fx,
+      fy,
+      fovX: 2 * Math.atan(entry.width / (2 * fx)),
+      fovY: 2 * Math.atan(entry.height / (2 * fy)),
+      width: entry.width,
+      height: entry.height,
+      test: Boolean(entry.test),
+    };
+  });
 }
 
 export function createDemoCoralScene(count = 16000) {

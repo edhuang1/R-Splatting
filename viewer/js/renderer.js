@@ -3,8 +3,7 @@
 // degree-2 SH directional far-water veiling dome, PGSO reliability diagnostics, and 2-sigma rings.
 
 import {
-  FOOTPRINT_SIGMA, FRUSTUM_SLACK, MAX_ALPHA, MIN_ALPHA, NEAR_Z, PIXEL_VARIANCE,
-  RING_SIGMA, SH_C0, SH_C1, SH_C2, SH_C3,
+  FOOTPRINT_SIGMA, MAX_ALPHA, MIN_ALPHA, NEAR_Z, PIXEL_VARIANCE, RING_SIGMA, SH_C0, SH_C1, SH_C2, SH_C3,
 } from './rsplat-math.js';
 
 export const RENDER_MODES = [
@@ -24,25 +23,26 @@ const GEOMETRY_PER_ROW = TEXTURE_WIDTH / GEOMETRY_TEXELS;
 const QUADS_PER_INSTANCE = 128;
 const float = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
 
+// Degree-2 SH far-water dome B_inf(d, z^m) of eval_directional_bg / apply_beer_lambert_medium (unnormalized basis)
 const DOME_GLSL = `
-vec3 evalDome(vec3 d, float bg[27]) {
-  float phi[9];
-  phi[0] = 1.0;
-  phi[1] = d.y;
-  phi[2] = d.z;
-  phi[3] = d.x;
-  phi[4] = d.x * d.y;
-  phi[5] = d.y * d.z;
-  phi[6] = 3.0 * d.z * d.z - 1.0;
-  phi[7] = d.x * d.z;
-  phi[8] = d.x * d.x - d.y * d.y;
-  vec3 logits = vec3(0.0);
-  for (int k = 0; k < 9; k++) {
-    int o = k * 3;
-    logits += phi[k] * vec3(bg[o], bg[o + 1], bg[o + 2]);
-  }
+uniform vec3 uBgSh[9];
+vec3 evalDome(vec3 d) {
+  vec3 logits = uBgSh[0] + d.y * uBgSh[1] + d.z * uBgSh[2] + d.x * uBgSh[3]
+    + (d.x * d.y) * uBgSh[4] + (d.y * d.z) * uBgSh[5] + (3.0 * d.z * d.z - 1.0) * uBgSh[6]
+    + (d.x * d.z) * uBgSh[7] + (d.x * d.x - d.y * d.y) * uBgSh[8];
   return 1.0 / (1.0 + exp(-logits));
 }`;
+
+// utils/sh_utils.eval_sh bands 1..3 as [constant, polynomial] in CPS row order, emitted as straight-line GLSL
+const SH_TERMS = [
+  [-SH_C1, 'y'], [SH_C1, 'z'], [-SH_C1, 'x'],
+  [SH_C2[0], 'x * y'], [SH_C2[1], 'y * z'], [SH_C2[2], '(2.0 * zz - xx - yy)'], [SH_C2[3], 'x * z'], [SH_C2[4], '(xx - yy)'],
+  [SH_C3[0], 'y * (3.0 * xx - yy)'], [SH_C3[1], 'x * y * z'], [SH_C3[2], 'y * (4.0 * zz - xx - yy)'],
+  [SH_C3[3], 'z * (2.0 * zz - 3.0 * xx - 3.0 * yy)'], [SH_C3[4], 'x * (4.0 * zz - xx - yy)'],
+  [SH_C3[5], 'z * (xx - yy)'], [SH_C3[6], 'x * (xx - 3.0 * yy)'],
+];
+const shBand = (from, to) => SH_TERMS.slice(from, to)
+  .map(([k, poly], j) => `  sum += (${float(k)} * ${poly}) * shCoeff(base, ${from + j});`).join('\n');
 
 const SPLAT_VERTEX = `#version 300 es
 precision highp float;
@@ -56,13 +56,12 @@ uniform highp sampler2D uVsnfB;
 
 uniform mat3 uW2C;
 uniform vec3 uEye;
-uniform vec2 uViewport, uDepthRange;
-uniform float uFocal, uScale, uOpacityGain, uOpacityMin, uOmegaMin, uSDepth, uBlend;
+uniform vec2 uViewport, uFocal, uLimit, uDepthRange;
+uniform float uScale, uDilation, uOpacityGain, uOpacityMin, uOmegaMin, uSDepth, uBlend;
 uniform vec3 uBetaD, uBetaB;
-uniform vec3 uShScale[15];
+uniform vec3 uShScale[15]; // per row-channel CPS scale, pre-multiplied by 255 / 127
 uniform vec3 uVMinA, uVSpanA, uBMinA, uBSpanA;
 uniform vec3 uVMinB, uVSpanB, uBMinB, uBSpanB;
-uniform float uBgSh[27];
 uniform int uDrawn, uCount, uShCap, uMode, uAppA, uAppB;
 
 out vec2 vOffset;
@@ -90,54 +89,36 @@ vec3 rampReliability(float w) {
 
 ${DOME_GLSL}
 
-void fetchVsnfA(int id, out vec3 vMod, out vec3 bMod) {
-  int idx = uAppA * uCount + id;
+void fetchVsnf(int app, int id, vec3 vMin, vec3 vSpan, vec3 bMin, vec3 bSpan, out vec3 vMod, out vec3 bMod) {
+  int idx = app * uCount + id;
   ivec2 uv = ivec2(idx & 4095, idx >> 12);
-  vMod = texelFetch(uVsnfV, uv, 0).rgb * uVSpanA + uVMinA;
-  bMod = texelFetch(uVsnfB, uv, 0).rgb * uBSpanA + uBMinA;
+  vMod = texelFetch(uVsnfV, uv, 0).rgb * vSpan + vMin;
+  bMod = texelFetch(uVsnfB, uv, 0).rgb * bSpan + bMin;
 }
 
-void fetchVsnfB(int id, out vec3 vMod, out vec3 bMod) {
-  int idx = uAppB * uCount + id;
-  ivec2 uv = ivec2(idx & 4095, idx >> 12);
-  vMod = texelFetch(uVsnfV, uv, 0).rgb * uVSpanB + uVMinB;
-  bMod = texelFetch(uVsnfB, uv, 0).rgb * uBSpanB + uBMinB;
+// Exporter stores q = round(127 k / s) + 128, so k = (q / 255 - 128 / 255) * (255 / 127) s
+vec3 shCoeff(int base, int r) {
+  int i = base + r;
+  return (texelFetch(uSh, ivec2(i & 4095, i >> 12), 0).rgb - ${float(128 / 255)}) * uShScale[r];
 }
 
-vec3 evalRestSh(int shBase, int degree, vec3 dir) {
-  if (degree <= 0) return vec3(0.0);
-  float x = dir.x, y = dir.y, z = dir.z;
-  float xx = x * x, yy = y * y, zz = z * z;
-  float B[15];
-  B[0] = ${float(-SH_C1)} * y;
-  B[1] = ${float(SH_C1)} * z;
-  B[2] = ${float(-SH_C1)} * x;
-  B[3] = ${float(SH_C2[0])} * x * y;
-  B[4] = ${float(SH_C2[1])} * y * z;
-  B[5] = ${float(SH_C2[2])} * (2.0 * zz - xx - yy);
-  B[6] = ${float(SH_C2[3])} * x * z;
-  B[7] = ${float(SH_C2[4])} * (xx - yy);
-  B[8] = ${float(SH_C3[0])} * y * (3.0 * xx - yy);
-  B[9] = ${float(SH_C3[1])} * x * y * z;
-  B[10] = ${float(SH_C3[2])} * y * (4.0 * zz - xx - yy);
-  B[11] = ${float(SH_C3[3])} * z * (2.0 * zz - 3.0 * xx - 3.0 * yy);
-  B[12] = ${float(SH_C3[4])} * x * (4.0 * zz - xx - yy);
-  B[13] = ${float(SH_C3[5])} * z * (xx - yy);
-  B[14] = ${float(SH_C3[6])} * x * (xx - 3.0 * yy);
-
-  int rows = degree * (degree + 2);
+// Band-by-band CPS prefix evaluation: constant indices only, and low-degree splats skip higher-band fetches
+vec3 evalRestSh(int base, int degree, vec3 d) {
   vec3 sum = vec3(0.0);
-  for (int r = 0; r < rows; r++) {
-    int idx = shBase + r;
-    vec3 raw = texelFetch(uSh, ivec2(idx & 4095, idx >> 12), 0).rgb;
-    vec3 coeff = ((raw * 255.0 - 128.0) * (1.0 / 127.0)) * uShScale[r];
-    sum += B[r] * coeff;
-  }
+  if (degree < 1) return sum;
+  float x = d.x, y = d.y, z = d.z;
+${shBand(0, 3)}
+  if (degree < 2) return sum;
+  float xx = x * x, yy = y * y, zz = z * z;
+${shBand(3, 8)}
+  if (degree < 3) return sum;
+${shBand(8, 15)}
   return sum;
 }
 
 void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+  vColor = vec4(0.0);
   int slot = gl_InstanceID * ${QUADS_PER_INSTANCE} + gl_VertexID / 4;
   if (slot >= uDrawn) return;
   int id = int(texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).r);
@@ -145,9 +126,7 @@ void main() {
 
   vec4 mean = uintBitsToFloat(texelFetch(uGeometry, at, 0));               // xyz, alpha
   vec4 covA = uintBitsToFloat(texelFetch(uGeometry, at + ivec2(1, 0), 0)); // c00, c01, c02, c11
-  vec4 covB = uintBitsToFloat(texelFetch(uGeometry, at + ivec2(2, 0), 0)); // c12, c22, omega, 0
-  uvec4 tail = texelFetch(uGeometry, at + ivec2(3, 0), 0);                 // dc.rgb, (shRowPtr<<2)|shLevel
-  vec3 dcBase = uintBitsToFloat(tail.xyz);
+  vec4 covB = uintBitsToFloat(texelFetch(uGeometry, at + ivec2(2, 0), 0)); // c12, c22, omega, nearFade
 
   float omega = covB.z;
   if (omega < uOmegaMin) return;
@@ -159,20 +138,29 @@ void main() {
   vec3 rel = mean.xyz - uEye;
   vec3 p = uW2C * rel;
   if (p.z <= ${float(NEAR_Z)}) return;
+  mat3 cov = mat3(covA.xyz, covA.y, covA.w, covB.x, covA.z, covB.xy) * (uScale * uScale);
 
-  vec2 limit = ${float(FRUSTUM_SLACK)} * uViewport / (2.0 * uFocal);
-  vec2 slope = clamp(p.xy / p.z, -limit, limit);
+  // Near-field guard: inside a splat EWA's affine projection degenerates into a screen-filling blob (flying
+  // through large background / water-column Gaussians). The exporter flags (covB.w) only well-conditioned
+  // splats that hold no rig camera within 2.2 sigma, so fading them from 2 to 1 sigma never alters a
+  // ground-truth view; the trace test skips the inverse unless the eye is within 2 sigma_max.
+  if (covB.w > 0.5 && dot(rel, rel) < 4.0 * (cov[0][0] + cov[1][1] + cov[2][2])) {
+    opacity *= smoothstep(1.0, 4.0, dot(rel, inverse(cov) * rel));
+    if (opacity < ${float(MIN_ALPHA)}) return;
+  }
+
+  // EWA J W Sigma W^T J^T with per-axis pinhole focal (fx, fy) and the reference 1.3 tan(FoV) slope clamp
+  vec2 slope = clamp(p.xy / p.z, -uLimit, uLimit);
   mat3 W = transpose(uW2C);
-  vec3 u = uFocal / p.z * uScale * (W[0] - slope.x * W[2]);
-  vec3 v = uFocal / p.z * uScale * (W[1] - slope.y * W[2]);
-  mat3 cov = mat3(covA.xyz, covA.y, covA.w, covB.x, covA.z, covB.xy);
+  vec3 u = (uFocal.x / p.z) * (W[0] - slope.x * W[2]);
+  vec3 v = (uFocal.y / p.z) * (W[1] - slope.y * W[2]);
   vec3 covU = cov * u, covV = cov * v;
-  float a = dot(u, covU) + ${float(PIXEL_VARIANCE)};
+  float a = dot(u, covU) + uDilation;
   float b = dot(v, covU);
-  float c = dot(v, covV) + ${float(PIXEL_VARIANCE)};
+  float c = dot(v, covV) + uDilation;
 
   float half_ = 0.5 * (a - c), radius = length(vec2(half_, b));
-  vec2 sigma = sqrt(vec2(0.5 * (a + c) + radius, max(0.5 * (a + c) - radius, ${float(PIXEL_VARIANCE)})));
+  vec2 sigma = sqrt(vec2(0.5 * (a + c) + radius, max(0.5 * (a + c) - radius, uDilation)));
   vec2 axis = half_ >= 0.0 ? vec2(half_ + radius, b) : vec2(b, radius - half_);
   axis = radius > 0.0 ? normalize(axis) : vec2(1.0, 0.0);
 
@@ -180,12 +168,19 @@ void main() {
   vec2 extent = rings ? ${float(RING_SIGMA)} + 1.5 / sigma : vec2(min(${float(FOOTPRINT_SIGMA)}, sqrt(2.0 * log(255.0 * opacity))));
   vec2 center = uFocal * p.xy / p.z;
   if (any(greaterThan(abs(center), 0.5 * uViewport + length(extent * sigma)))) return;
+  // Every visible pixel lies within |center| + half-diagonal of the splat center, so trimming the quad there is
+  // exact and keeps huge near-camera / background splats away from extreme clip-space coordinates
+  extent = min(extent, (length(center) + length(0.5 * uViewport) + 2.0) / sigma);
 
   vOffset = extent * vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1);
   vSigma = sigma;
   vec2 pixel = center + vOffset.x * sigma.x * axis + vOffset.y * sigma.y * vec2(-axis.y, axis.x);
   gl_Position = vec4(pixel / (0.5 * uViewport) * vec2(1.0, -1.0), 0.0, 1.0);
 
+  // Flat varyings come from the provoking vertex, which the index buffer makes corner 3 for both triangles,
+  // so only that corner fetches SH / VSNF and evaluates the medium
+  if ((gl_VertexID & 3) != 3) return;
+  uvec4 tail = texelFetch(uGeometry, at + ivec2(3, 0), 0);                 // dc.rgb, (shRowPtr<<2)|shLevel
   vec3 color;
   if (uMode == ${MODE_IDS.indexOf('pgso')}) {
     color = rampReliability(omega);
@@ -200,28 +195,26 @@ void main() {
     if (uMode == ${MODE_IDS.indexOf('transmittance')}) {
       color = tD;
     } else {
-      vec3 bInf = evalDome(dir, uBgSh);
-      vec3 veil = bInf * (1.0 - exp(-dNorm * uBetaB));
+      vec3 veil = evalDome(dir) * (1.0 - exp(-dNorm * uBetaB));
       if (uMode == ${MODE_IDS.indexOf('backscatter')}) {
         color = veil;
       } else {
         vec3 vMod, bMod;
         if (uAppA == uAppB || uBlend >= 0.999) {
-          fetchVsnfB(id, vMod, bMod);
+          fetchVsnf(uAppB, id, uVMinB, uVSpanB, uBMinB, uBSpanB, vMod, bMod);
         } else if (uBlend <= 0.001) {
-          fetchVsnfA(id, vMod, bMod);
+          fetchVsnf(uAppA, id, uVMinA, uVSpanA, uBMinA, uBSpanA, vMod, bMod);
         } else {
           vec3 v0, b0, v1, b1;
-          fetchVsnfA(id, v0, b0);
-          fetchVsnfB(id, v1, b1);
+          fetchVsnf(uAppA, id, uVMinA, uVSpanA, uBMinA, uBSpanA, v0, b0);
+          fetchVsnf(uAppB, id, uVMinB, uVSpanB, uBMinB, uBSpanB, v1, b1);
           vMod = mix(v0, v1, uBlend);
           bMod = mix(b0, b1, uBlend);
         }
+        // VSNF affine modulation (dc' = v dc + b, rest' = v rest) then Beer-Lambert I = J T_d + B_inf w_b
         int shDeg = min(int(tail.w & 3u), uShCap);
-        int shBase = int(tail.w >> 2u);
-        vec3 dcMod = dcBase * vMod + bMod;
-        vec3 restMod = evalRestSh(shBase, shDeg, dir) * vMod;
-        vec3 jRaw = ${float(SH_C0)} * dcMod + restMod + 0.5;
+        vec3 dcMod = uintBitsToFloat(tail.xyz) * vMod + bMod;
+        vec3 jRaw = ${float(SH_C0)} * dcMod + evalRestSh(int(tail.w >> 2u), shDeg, dir) * vMod + 0.5;
         if (uMode == ${MODE_IDS.indexOf('intrinsic')} || rings) {
           color = max(jRaw, 0.0);
         } else {
@@ -264,8 +257,8 @@ const GRID_FRAGMENT = `#version 300 es
 precision highp float;
 uniform mat3 uW2C;
 uniform vec3 uEye, uUp, uAxisA, uAxisB, uColor;
-uniform vec2 uViewport;
-uniform float uFocal, uHeight, uSpacing;
+uniform vec2 uViewport, uFocal;
+uniform float uHeight, uSpacing;
 out vec4 fragColor;
 
 float lines(vec2 p, float width) {
@@ -294,10 +287,8 @@ const RESOLVE_FRAGMENT = `#version 300 es
 precision highp float;
 uniform highp sampler2D uAccumulated;
 uniform mat3 uW2C;
-uniform vec2 uViewport;
-uniform float uFocal;
+uniform vec2 uViewport, uFocal;
 uniform vec3 uSolidBg;
-uniform float uBgSh[27];
 uniform int uUseDome;
 out vec4 fragColor;
 
@@ -308,8 +299,7 @@ void main() {
   vec3 bg = uSolidBg;
   if (uUseDome == 1) {
     vec2 pixel = vec2(gl_FragCoord.x, uViewport.y - gl_FragCoord.y) - 0.5 * uViewport;
-    vec3 ray = normalize(vec3(pixel / uFocal, 1.0) * uW2C);
-    bg = evalDome(ray, uBgSh);
+    bg = evalDome(normalize(vec3(pixel / uFocal, 1.0) * uW2C));
   }
   fragColor = vec4(min(sum.rgb + max(0.0, 1.0 - sum.a) * bg, 1.0), 1.0);
 }`;
@@ -322,8 +312,8 @@ layout(location = 2) in vec4 aColor;
 layout(location = 3) in float aWidth;
 uniform mat3 uW2C;
 uniform vec3 uEye;
-uniform vec2 uViewport;
-uniform float uFocal, uPixelRatio;
+uniform vec2 uViewport, uFocal;
+uniform float uPixelRatio;
 out float vAcross;
 flat out float vHalf;
 flat out vec4 vColor;
@@ -370,8 +360,9 @@ export class Segments {
     for (let i = 1; i < points.length; i++) this.add(points[i - 1], points[i], color, alpha, width);
   }
 
-  frustum({ eye, rotation: R, fovY, width, height }, depth, color, alpha = 0.78, lineWidth = 1.3) {
-    const halfY = Math.tan(fovY / 2) * depth, halfX = halfY * (width / height || 1.5);
+  frustum({ eye, rotation: R, fovX, fovY, width, height }, depth, color, alpha = 0.78, lineWidth = 1.3) {
+    const halfY = Math.tan(fovY / 2) * depth;
+    const halfX = fovX ? Math.tan(fovX / 2) * depth : halfY * (width / height || 1.5);
     const world = (x, y) => [0, 1, 2].map((r) => eye[r] + R[r * 3] * x + R[r * 3 + 1] * y + R[r * 3 + 2] * depth);
     const corners = [world(-halfX, -halfY), world(halfX, -halfY), world(halfX, halfY), world(-halfX, halfY)];
     for (let i = 0; i < 4; i++) {
@@ -403,8 +394,14 @@ export class Renderer {
     this.quadArray = gl.createVertexArray();
     gl.bindVertexArray(this.quadArray);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    // Corner 3 is the provoking vertex of both triangles and alone shades the splat's flat color. D3D11 and
+    // Metal natively provoke on the first vertex; selecting that convention skips ANGLE's emulation of GL's
+    // last-vertex rule (a geometry shader on D3D11) whenever WEBGL_provoking_vertex is available
+    const provoking = gl.getExtension('WEBGL_provoking_vertex');
+    provoking?.provokingVertexWEBGL(provoking.FIRST_VERTEX_CONVENTION_WEBGL);
+    const corners = provoking ? [3, 0, 1, 3, 2, 0] : [0, 1, 3, 2, 0, 3];
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint16Array.from({ length: QUADS_PER_INSTANCE * 6 },
-      (_, k) => Math.floor(k / 6) * 4 + [0, 1, 2, 2, 1, 3][k % 6]), gl.STATIC_DRAW);
+      (_, k) => Math.floor(k / 6) * 4 + corners[k % 6]), gl.STATIC_DRAW);
 
     this.segmentArray = gl.createVertexArray();
     this.segmentBuffer = gl.createBuffer();
@@ -481,7 +478,7 @@ export class Renderer {
     this.modelMeta = {
       count: model.count,
       sDepth: model.sDepth || 1.0,
-      shScale: model.shScale,
+      shScale: Float32Array.from(model.shScale, (s) => (s * 255) / 127),
     };
 
     this.#replaceTexture('order', gl.R32UI, TEXTURE_WIDTH, Math.ceil(model.count / TEXTURE_WIDTH));
@@ -504,7 +501,7 @@ export class Renderer {
     if (error !== gl.NO_ERROR) throw new Error(`WebGL upload error 0x${error.toString(16)}.`);
   }
 
-  #packGeometry({ count, xyz, alpha, cov, omega, dc, shRowPtr, shLevels }) {
+  #packGeometry({ count, xyz, alpha, cov, omega, nearFade, dc, shRowPtr, shLevels }) {
     const gl = this.gl;
     const batchRows = 64, stride = GEOMETRY_TEXELS * 4;
     const bits = new Uint32Array(batchRows * TEXTURE_WIDTH * 4);
@@ -517,7 +514,7 @@ export class Renderer {
         const o = Math.floor(k / GEOMETRY_PER_ROW) * TEXTURE_WIDTH * 4 + (k % GEOMETRY_PER_ROW) * stride;
         values[o] = xyz[i3]; values[o + 1] = xyz[i3 + 1]; values[o + 2] = xyz[i3 + 2]; values[o + 3] = alpha[i];
         for (let c = 0; c < 6; c++) values[o + 4 + c] = cov[i6 + c];
-        values[o + 10] = omega[i]; values[o + 11] = 0;
+        values[o + 10] = omega[i]; values[o + 11] = nearFade ? nearFade[i] : 0;
         values[o + 12] = dc[i3]; values[o + 13] = dc[i3 + 1]; values[o + 14] = dc[i3 + 2];
         bits[o + 15] = shRowPtr[i] * 4 + (shLevels[i] & 3);
       }
@@ -550,7 +547,7 @@ export class Renderer {
       if (uniforms.uW2C) gl.uniformMatrix3fv(uniforms.uW2C, true, view.w2c);
       if (uniforms.uEye) gl.uniform3fv(uniforms.uEye, view.eye);
       if (uniforms.uViewport) gl.uniform2f(uniforms.uViewport, view.width, view.height);
-      if (uniforms.uFocal) gl.uniform1f(uniforms.uFocal, view.focal);
+      if (uniforms.uFocal) gl.uniform2fv(uniforms.uFocal, view.focal);
     }
     return uniforms;
   }
@@ -612,7 +609,9 @@ export class Renderer {
         gl.uniform3fv(u.uBSpanB, pane.modeB.bSpan);
         gl.uniform3fv(u.uBetaD, pane.betaD);
         gl.uniform3fv(u.uBetaB, pane.betaB);
-        gl.uniform1fv(u.uBgSh, pane.bgSh);
+        gl.uniform3fv(u.uBgSh, pane.bgSh);
+        gl.uniform2fv(u.uLimit, view.limit);
+        gl.uniform1f(u.uDilation, view.dilation ?? PIXEL_VARIANCE);
         gl.uniform1f(u.uScale, display.scale);
         gl.uniform1f(u.uOpacityGain, display.opacityGain);
         gl.uniform1f(u.uOpacityMin, display.opacityMin);
@@ -638,7 +637,7 @@ export class Renderer {
       const u = this.#use('resolve', view);
       gl.uniform1i(u.uAccumulated, 0);
       gl.uniform3fv(u.uSolidBg, pane.solidBg);
-      gl.uniform1fv(u.uBgSh, pane.bgSh);
+      gl.uniform3fv(u.uBgSh, pane.bgSh);
       gl.uniform1i(u.uUseDome, pane.useDome ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }

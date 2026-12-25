@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#ffffff">
 <title>R-Splatting · 3D Underwater Radiance Studio</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230d3b4c'/%3E%3Cpath d='M4 14.5c2.5-2 5-2 7.5 0s5 2 8.5 0M4 18.5c2.5-2 5-2 7.5 0s5 2 8.5 0M12 4.5l3.2 5.5H8.8z' stroke='%235eead4' stroke-width='1.9' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css">
-<script type="module" src="js/app.js"></script>
+<link rel="stylesheet" href="styles.css?v=3">
+<script type="module" src="js/app.js?v=3"></script>
 </head>
 <body>
 
@@ -124,7 +124,7 @@
     </dl>
     <div class="wipe" id="wipe" hidden>
       <div class="wipe-tag before"><select id="reference" aria-label="Left split-screen reference"></select></div>
-      <div class="wipe-handle" id="wipe-handle" role="slider" tabindex="0" aria-label="Split-screen comparison divider" aria-valuemin="0" aria-valuemax="100"><svg viewBox="0 0 24 24"><path d="M9.5 7 5 12l4.5 5M14.5 7l4.5 5-4.5 5"/></svg></div>
+      <div class="wipe-handle" id="wipe-handle" role="slider" tabindex="0" aria-label="Split-screen comparison divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><svg viewBox="0 0 24 24"><path d="M9.5 7 5 12l4.5 5M14.5 7l4.5 5-4.5 5"/></svg></div>
       <div class="wipe-tag after" id="wipe-after">Restored (m*)</div>
     </div>
     <div class="progress" id="progress" hidden>
@@ -175,7 +175,7 @@
         <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
       </select>
     </div>
-    <div class="track" id="track" tabindex="0" role="slider" aria-label="Camera tour progress" aria-valuemin="0" aria-valuemax="1">
+    <div class="track" id="track" tabindex="0" role="slider" aria-label="Camera tour progress" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0">
       <div class="track-fill" id="track-fill"></div>
       <div class="keys" id="keys"></div>
       <div class="playhead" id="playhead"></div>

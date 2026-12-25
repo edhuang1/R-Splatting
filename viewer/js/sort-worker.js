@@ -1,6 +1,7 @@
-// Off-thread PGSO reliability culling and 65536-bucket float32-bit back-to-front depth sort.
+// Off-thread PGSO reliability culling, conservative frustum culling and a 65536-bucket float32-bit
+// back-to-front depth sort.
 
-import { NEAR_Z } from './rsplat-math.js';
+import { NEAR_Z } from './rsplat-math.js?v=3';
 
 const BUCKETS = 65536;
 const counts = new Uint32Array(BUCKETS);
@@ -16,17 +17,22 @@ function setModel(next) {
   keys = new Uint16Array(n);
 }
 
-function sort({ eye, forward, omegaMin = 0, recycled }) {
+function sort({ epoch, eye, right, down, forward, tanX, tanY, radiusScale = 1, omegaMin = 0, recycled }) {
   const started = performance.now();
-  const { xyz, omega } = model;
-  const [fx, fy, fz] = forward;
-  const eyeDepth = eye[0] * fx + eye[1] * fy + eye[2] * fz;
+  const { xyz, omega, radius } = model;
+  const [ex, ey, ez] = eye, [rx, ry, rz] = right, [dx, dy, dz] = down, [fx, fy, fz] = forward;
+  const cosX = 1 / Math.hypot(1, tanX), cosY = 1 / Math.hypot(1, tanY);
   let alive = 0, drawn = 0;
   for (let i = 0; i < omega.length; i++) {
     if (omega[i] < omegaMin) continue;
     alive++;
-    const z = xyz[i * 3] * fx + xyz[i * 3 + 1] * fy + xyz[i * 3 + 2] * fz - eyeDepth;
+    const px = xyz[i * 3] - ex, py = xyz[i * 3 + 1] - ey, pz = xyz[i * 3 + 2] - ez;
+    const z = px * fx + py * fy + pz * fz;
     if (z <= NEAR_Z) continue;
+    // Skip splats whose 3-sigma bounding sphere lies wholly outside a (widened) side plane of the frustum
+    const r = radius[i] * radiusScale;
+    if ((Math.abs(px * rx + py * ry + pz * rz) - z * tanX) * cosX > r) continue;
+    if ((Math.abs(px * dx + py * dy + pz * dz) - z * tanY) * cosY > r) continue;
     index[drawn] = i;
     depth[drawn++] = z;
   }
@@ -59,7 +65,8 @@ function sort({ eye, forward, omegaMin = 0, recycled }) {
   }
   const order = recycled?.length >= drawn ? recycled : new Uint32Array(omega.length);
   for (let k = 0; k < drawn; k++) order[counts[keys[k]]++] = index[k];
-  postMessage({ order, drawn, alive, near, far, ms: performance.now() - started }, [order.buffer]);
+  // epoch lets the main thread drop results computed for a scene that has since been replaced
+  postMessage({ epoch, order, drawn, alive, near, far, ms: performance.now() - started }, [order.buffer]);
 }
 
 onmessage = ({ data }) => (data.model ? setModel(data.model) : sort(data));
